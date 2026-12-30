@@ -733,3 +733,121 @@ size_t elf64_build_ring3_spin(uint8_t *out_buf, size_t cap, uint32_t exit_code) 
     kmemcpy(out_buf + payload_off, code, sizeof(code));
     return total;
 }
+
+/*
+ * Builds a Ring-3 ELF64 POSIX Pipe IPC binary:
+ *   1. SYS_PIPE(0x40001400) -> rfd, wfd
+ *   2. SYS_WRITE(wfd, "[ring3-pipe] POSIX pipe IPC OK!\n", 32)
+ *   3. SYS_CLOSE(wfd)
+ *   4. SYS_READ(rfd, 0x40001800, 64) -> nread=32
+ *   5. SYS_WRITE(1, 0x40001800, 32)
+ *   6. SYS_CLOSE(rfd)
+ *   7. SYS_EXIT(32)
+ */
+size_t elf64_build_ring3_pipe(uint8_t *out_buf, size_t cap) {
+    elf64_ehdr_t eh;
+    elf64_phdr_t ph;
+    uint64_t load_addr = VMM_USER_VADDR;
+    uint64_t msg_vaddr = load_addr + 192U;
+    uint64_t fds_addr  = VMM_USER_VADDR + 0x1400ULL;
+    uint64_t rw_buf    = VMM_USER_VADDR + 0x1800ULL;
+    static const char msg[] = "[ring3-pipe] POSIX pipe IPC OK!\n";
+    uint32_t msg_len = (uint32_t)(sizeof(msg) - 1U);
+    uint8_t code[192];
+    size_t pos = 0U;
+    size_t code_and_data_sz = sizeof(code) + sizeof(msg);
+    size_t payload_off = sizeof(elf64_ehdr_t) + sizeof(elf64_phdr_t);
+    size_t total = payload_off + code_and_data_sz;
+
+    if (!out_buf || cap < total) {
+        return 0U;
+    }
+
+    kmemset(code, 0x90, sizeof(code));
+    /* 1. SYS_PIPE(fds_addr) */
+    code[pos++] = 0xB8U; code[pos++] = 0x0CU; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x48U; code[pos++] = 0xBFU;
+    kmemcpy(&code[pos], &fds_addr, 8U); pos += 8U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 2. r12d = fds[0] (rfd), r13d = fds[1] (wfd) */
+    code[pos++] = 0x48U; code[pos++] = 0xBBU;
+    kmemcpy(&code[pos], &fds_addr, 8U); pos += 8U;
+    code[pos++] = 0x44U; code[pos++] = 0x8BU; code[pos++] = 0x23U;
+    code[pos++] = 0x44U; code[pos++] = 0x8BU; code[pos++] = 0x6BU; code[pos++] = 0x04U;
+
+    /* 3. SYS_WRITE(wfd=%r13, msg_vaddr, msg_len) */
+    code[pos++] = 0xB8U; code[pos++] = 0x09U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xEFU;
+    code[pos++] = 0x48U; code[pos++] = 0xBEU;
+    kmemcpy(&code[pos], &msg_vaddr, 8U); pos += 8U;
+    code[pos++] = 0xBAU;
+    kmemcpy(&code[pos], &msg_len, 4U); pos += 4U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 4. SYS_CLOSE(wfd=%r13) */
+    code[pos++] = 0xB8U; code[pos++] = 0x0AU; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xEFU;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 5. SYS_READ(rfd=%r12, rw_buf, 64) -> %r14 */
+    code[pos++] = 0xB8U; code[pos++] = 0x08U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xE7U;
+    code[pos++] = 0x48U; code[pos++] = 0xBEU;
+    kmemcpy(&code[pos], &rw_buf, 8U); pos += 8U;
+    code[pos++] = 0xBAU; code[pos++] = 0x40U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+    code[pos++] = 0x49U; code[pos++] = 0x89U; code[pos++] = 0xC6U; /* mov %rax, %r14 */
+
+    /* 6. SYS_WRITE(1, rw_buf, %r14) */
+    code[pos++] = 0xB8U; code[pos++] = 0x09U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xBFU; code[pos++] = 0x01U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x48U; code[pos++] = 0xBEU;
+    kmemcpy(&code[pos], &rw_buf, 8U); pos += 8U;
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xF2U; /* mov %r14, %rdx */
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 7. SYS_CLOSE(rfd=%r12) */
+    code[pos++] = 0xB8U; code[pos++] = 0x0AU; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xE7U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 8. SYS_EXIT(%r14) -> 32 */
+    code[pos++] = 0xB8U; code[pos++] = 0x06U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xF7U; /* mov %r14, %rdi */
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+    code[pos++] = 0xEBU; code[pos++] = 0xFEU;
+
+    kmemset(&eh, 0, sizeof(eh));
+    eh.e_ident[0]  = 0x7FU;
+    eh.e_ident[1]  = 'E';
+    eh.e_ident[2]  = 'L';
+    eh.e_ident[3]  = 'F';
+    eh.e_ident[4]  = ELF_CLASS_64;
+    eh.e_ident[5]  = ELF_DATA_LE;
+    eh.e_ident[6]  = 1U;
+    eh.e_type      = ET_EXEC;
+    eh.e_machine   = EM_X86_64;
+    eh.e_version   = 1U;
+    eh.e_entry     = load_addr;
+    eh.e_phoff     = sizeof(elf64_ehdr_t);
+    eh.e_ehsize    = (uint16_t)sizeof(elf64_ehdr_t);
+    eh.e_phentsize = (uint16_t)sizeof(elf64_phdr_t);
+    eh.e_phnum     = 1U;
+
+    kmemset(&ph, 0, sizeof(ph));
+    ph.p_type   = PT_LOAD;
+    ph.p_flags  = 5U;
+    ph.p_offset = payload_off;
+    ph.p_vaddr  = load_addr;
+    ph.p_paddr  = load_addr;
+    ph.p_filesz = code_and_data_sz;
+    ph.p_memsz  = code_and_data_sz;
+    ph.p_align  = 4096U;
+
+    kmemcpy(out_buf, &eh, sizeof(eh));
+    kmemcpy(out_buf + sizeof(eh), &ph, sizeof(ph));
+    kmemcpy(out_buf + payload_off, code, sizeof(code));
+    kmemcpy(out_buf + payload_off + sizeof(code), msg, sizeof(msg));
+    return total;
+}

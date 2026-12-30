@@ -1,23 +1,38 @@
 #include "ncos.h"
 
 /*
- * NC-OS Per-Process File Descriptor Table (POSIX-like VFS Layer)
- * fd 0 = stdin, fd 1 = stdout, fd 2 = stderr, fd 3..FD_MAX-1 = regular files
- * Supports RamFS paths ("/tmp/...", "/etc/...") and NCFS paths ("ncfs:<name>").
+ * NC-OS Per-Process File Descriptor Table (POSIX-like VFS + Anonymous Pipes)
+ * fd 0 = stdin, fd 1 = stdout, fd 2 = stderr, fd 3..FD_MAX-1 = files & pipes
+ * Supports RamFS ("/tmp/..."), NCFS ("ncfs:<name>"), and kernel pipe ring buffers.
  */
 
-#define FD_BUF_CAP 1024U
+#define FD_BUF_CAP   1024U
+#define PIPE_MAX     8U
+#define PIPE_BUF_CAP 512U
 
 typedef enum {
     FD_BACKEND_NONE = 0,
     FD_BACKEND_RAMFS,
-    FD_BACKEND_NCFS
+    FD_BACKEND_NCFS,
+    FD_BACKEND_PIPE_R,
+    FD_BACKEND_PIPE_W
 } fd_backend_t;
+
+typedef struct {
+    bool    in_use;
+    uint8_t buf[PIPE_BUF_CAP];
+    size_t  head;
+    size_t  tail;
+    size_t  count;
+    size_t  readers;
+    size_t  writers;
+} kpipe_t;
 
 typedef struct {
     bool         in_use;
     fd_backend_t backend;
     uint32_t     flags;
+    size_t       pipe_idx;
     char         path[RAMFS_MAX_PATH];
     uint8_t      buf[FD_BUF_CAP];
     size_t       len;
@@ -26,6 +41,7 @@ typedef struct {
 } fd_entry_t;
 
 static fd_entry_t g_fds[FD_MAX];
+static kpipe_t    g_pipes[PIPE_MAX];
 
 #ifdef NCOS_HOST_TEST
 static char   g_host_stdout[512];
@@ -38,6 +54,7 @@ const char *fd_host_stdout_buf(void) {
 
 void fd_reset_table(void) {
     kmemset(g_fds, 0, sizeof(g_fds));
+    kmemset(g_pipes, 0, sizeof(g_pipes));
 #ifdef NCOS_HOST_TEST
     kmemset(g_host_stdout, 0, sizeof(g_host_stdout));
     g_host_stdout_len = 0U;
@@ -53,6 +70,27 @@ size_t fd_open_count(void) {
         }
     }
     return cnt;
+}
+
+size_t fd_pipe_active_count(void) {
+    size_t i;
+    size_t cnt = 0U;
+    for (i = 0U; i < PIPE_MAX; i++) {
+        if (g_pipes[i].in_use) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+static int alloc_fd_slot(void) {
+    size_t i;
+    for (i = 3U; i < FD_MAX; i++) {
+        if (!g_fds[i].in_use) {
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 static bool fd_flush_entry(fd_entry_t *e) {
@@ -76,9 +114,60 @@ static bool fd_flush_entry(fd_entry_t *e) {
     return false;
 }
 
-int64_t fd_open(const char *path, uint32_t flags) {
-    int slot = -1;
+int64_t fd_pipe(int32_t out_fds[2]) {
+    int pslot = -1;
+    int rfd;
+    int wfd;
     size_t i;
+
+    if (!out_fds) {
+        return -1;
+    }
+    for (i = 0U; i < PIPE_MAX; i++) {
+        if (!g_pipes[i].in_use) {
+            pslot = (int)i;
+            break;
+        }
+    }
+    if (pslot < 0) {
+        return -1;
+    }
+
+    rfd = alloc_fd_slot();
+    if (rfd < 0) {
+        return -1;
+    }
+    g_fds[rfd].in_use = true;
+    wfd = alloc_fd_slot();
+    if (wfd < 0) {
+        g_fds[rfd].in_use = false;
+        return -1;
+    }
+
+    kmemset(&g_pipes[pslot], 0, sizeof(kpipe_t));
+    g_pipes[pslot].in_use  = true;
+    g_pipes[pslot].readers = 1U;
+    g_pipes[pslot].writers = 1U;
+
+    kmemset(&g_fds[rfd], 0, sizeof(fd_entry_t));
+    g_fds[rfd].in_use   = true;
+    g_fds[rfd].backend  = FD_BACKEND_PIPE_R;
+    g_fds[rfd].flags    = FD_O_RDONLY;
+    g_fds[rfd].pipe_idx = (size_t)pslot;
+
+    kmemset(&g_fds[wfd], 0, sizeof(fd_entry_t));
+    g_fds[wfd].in_use   = true;
+    g_fds[wfd].backend  = FD_BACKEND_PIPE_W;
+    g_fds[wfd].flags    = FD_O_WRONLY;
+    g_fds[wfd].pipe_idx = (size_t)pslot;
+
+    out_fds[0] = (int32_t)rfd;
+    out_fds[1] = (int32_t)wfd;
+    return 0;
+}
+
+int64_t fd_open(const char *path, uint32_t flags) {
+    int slot;
     fd_entry_t *e;
     bool is_ncfs = false;
     const char *real_path = path;
@@ -93,16 +182,11 @@ int64_t fd_open(const char *path, uint32_t flags) {
         if (real_path[0] == '\0' || kstrlen(real_path) >= NCFS_NAME_MAX) {
             return -1;
         }
-    } else if (path[0] != '/' || kstrlen(path) >= RAMFS_MAX_PATH) {
+    } else if (path[0] != '/' || kstrlen(path) >= RAMFS_MAX_PATH || ramfs_is_dir(path)) {
         return -1;
     }
 
-    for (i = 3U; i < FD_MAX; i++) {
-        if (!g_fds[i].in_use) {
-            slot = (int)i;
-            break;
-        }
-    }
+    slot = alloc_fd_slot();
     if (slot < 0) {
         return -1;
     }
@@ -188,6 +272,23 @@ int64_t fd_read(int fd, void *buf, size_t len) {
     if (!e->in_use) {
         return -1;
     }
+    if (e->backend == FD_BACKEND_PIPE_W) {
+        return -1;
+    }
+    if (e->backend == FD_BACKEND_PIPE_R) {
+        kpipe_t *p = &g_pipes[e->pipe_idx];
+        uint8_t *dst = (uint8_t *)buf;
+        size_t got = 0U;
+        if (!p->in_use) {
+            return -1;
+        }
+        while (got < len && p->count > 0U) {
+            dst[got++] = p->buf[p->head];
+            p->head = (p->head + 1U) % PIPE_BUF_CAP;
+            p->count--;
+        }
+        return (int64_t)got;
+    }
     if (e->pos >= e->len) {
         return 0;
     }
@@ -225,7 +326,30 @@ int64_t fd_write(int fd, const void *buf, size_t len) {
     }
 
     e = &g_fds[fd];
-    if (!e->in_use || (e->flags & FD_O_WRONLY) == 0U) {
+    if (!e->in_use) {
+        return -1;
+    }
+    if (e->backend == FD_BACKEND_PIPE_R) {
+        return -1;
+    }
+    if (e->backend == FD_BACKEND_PIPE_W) {
+        kpipe_t *p = &g_pipes[e->pipe_idx];
+        const uint8_t *src = (const uint8_t *)buf;
+        size_t put = 0U;
+        if (!p->in_use) {
+            return -1;
+        }
+        if (p->readers == 0U) {
+            return -32; /* -EPIPE: broken pipe */
+        }
+        while (put < len && p->count < PIPE_BUF_CAP) {
+            p->buf[p->tail] = src[put++];
+            p->tail = (p->tail + 1U) % PIPE_BUF_CAP;
+            p->count++;
+        }
+        return (int64_t)put;
+    }
+    if ((e->flags & FD_O_WRONLY) == 0U) {
         return -1;
     }
     if (e->pos >= FD_BUF_CAP) {
@@ -249,7 +373,7 @@ int64_t fd_write(int fd, const void *buf, size_t len) {
 
 int64_t fd_close(int fd) {
     fd_entry_t *e;
-    bool ok;
+    bool ok = true;
 
     if (fd < 3 || fd >= (int)FD_MAX) {
         return -1;
@@ -258,7 +382,21 @@ int64_t fd_close(int fd) {
     if (!e->in_use) {
         return -1;
     }
-    ok = fd_flush_entry(e);
+    if (e->backend == FD_BACKEND_PIPE_R || e->backend == FD_BACKEND_PIPE_W) {
+        kpipe_t *p = &g_pipes[e->pipe_idx];
+        if (p->in_use) {
+            if (e->backend == FD_BACKEND_PIPE_R && p->readers > 0U) {
+                p->readers--;
+            } else if (e->backend == FD_BACKEND_PIPE_W && p->writers > 0U) {
+                p->writers--;
+            }
+            if (p->readers == 0U && p->writers == 0U) {
+                kmemset(p, 0, sizeof(kpipe_t));
+            }
+        }
+    } else {
+        ok = fd_flush_entry(e);
+    }
     kmemset(e, 0, sizeof(*e));
     return ok ? 0 : -1;
 }

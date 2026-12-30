@@ -131,13 +131,13 @@ def main():
     proc = start_qemu(iso_path, disk_path, udp_port=udp_port, http_port=http_port)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.11.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.12.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.11.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.12.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.11.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.12.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -228,6 +228,27 @@ def main():
         assert "code=66 (demand_pages=2 pmm_leaks=0)" in out, out
         print("[E2E Boot 1] Ring-3 SYS_BRK Demand Paging (2 lazy #PF pages, pmm_leaks=0) OK!")
 
+        out = send_cmd(proc, "ring3 pipe")
+        assert "[ring3-pipe] POSIX pipe IPC OK!" in out, out
+        assert "code=32 (POSIX pipe IPC verified, pipes_open=0)" in out, out
+        print("[E2E Boot 1] Ring-3 POSIX SYS_PIPE IPC (read/write/EOF/reclaim) OK!")
+
+        out = send_cmd(proc, "mkdir /tmp/lab")
+        assert "[ramfs] mkdir /tmp/lab" in out, out
+        out = send_cmd(proc, "cd /tmp/lab")
+        assert "[error]" not in out, out
+        out = send_cmd(proc, "pwd")
+        assert "/tmp/lab" in out, out
+        out = send_cmd(proc, "write note.txt inside_dir_ok")
+        assert "[ramfs] wrote 13 bytes to /tmp/lab/note.txt" in out, out
+        out = send_cmd(proc, "cat note.txt")
+        assert "inside_dir_ok" in out, out
+        out = send_cmd(proc, "cd ..")
+        out = send_cmd(proc, "pwd")
+        assert "/tmp" in out, out
+        out = send_cmd(proc, "cd /")
+        print("[E2E Boot 1] Hierarchical VFS directories (mkdir/cd/pwd/cd ..) OK!")
+
         out = send_cmd(proc, "ring3 mp", timeout=15.0)
         assert "[ring3-mp] worker_a(" in out and "exit=101)" in out, out
         assert "worker_b(" in out and "exit=202)" in out, out
@@ -248,7 +269,7 @@ def main():
 
         # Live external host -> QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS UDP:9000 AI-RPC!
         r = udp_rpc(udp_port, "PING")
-        assert r == "PONG NC-OS v0.11.0", r
+        assert r == "PONG NC-OS v0.12.0", r
         r = udp_rpc(udp_port, "ASK check memory and heap")
         assert r.startswith("INTENT=MEM_DIAG"), r
         r = udp_rpc(udp_port, "REMEMBER remote udp rpc works over virtio net")
@@ -260,7 +281,7 @@ def main():
         r = udp_rpc(udp_port, "XFORM bare metal neural kernel")
         assert r.startswith("HEADS=2 H0="), r
         r = udp_rpc(udp_port, "STATUS")
-        assert "NC-OS v0.11.0" in r and "RAG_FACTS=3" in r, r
+        assert "NC-OS v0.12.0" in r and "RAG_FACTS=3" in r, r
 
         out = send_cmd(proc, "net rpc")
         assert "UDP port=9000 ip=10.0.2.15 handled=7" in out, out
@@ -268,7 +289,7 @@ def main():
 
         # Live External TCP/HTTP/1.0 JSON API over QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS TCP:8080!
         st, j = http_get_json(http_port, "/status")
-        assert st == 200 and j["os"] == "NC-OS" and j["version"] == "0.11.0" and j["rag_facts"] == 3, j
+        assert st == 200 and j["os"] == "NC-OS" and j["version"] == "0.12.0" and j["rag_facts"] == 3, j
         st, j = http_get_json(http_port, "/ask?q=check+memory+heap")
         assert st == 200 and j["intent"] == "MEM_DIAG", j
         st, j = http_get_json(http_port, "/recall?q=remote+udp+rpc")
@@ -295,7 +316,7 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.11.0" in boot_out, boot_out
+        assert "NC-OS v0.12.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
@@ -354,7 +375,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.11.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.12.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):

@@ -369,7 +369,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.11.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.12.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -386,7 +386,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.11.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.12.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -562,6 +562,48 @@ static void test_wx_and_posix_fd(void) {
         elen = elf64_build_ring3_brk(elf, sizeof(elf));
         assert(elen > 200U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
     }
+
+    /* 6. POSIX Anonymous Pipes (fd_pipe, EPIPE, EOF, auto-reclaim) & RamFS directories */
+    {
+        int32_t pfds[2] = { -1, -1 };
+        char pbuf[64];
+
+        fd_reset_table();
+        assert(fd_pipe_active_count() == 0U);
+        assert(fd_pipe(pfds) == 0);
+        assert(pfds[0] >= 3 && pfds[1] >= 3 && pfds[0] != pfds[1]);
+        assert(fd_pipe_active_count() == 1U);
+
+        assert(fd_read(pfds[1], pbuf, 4U) == -1);
+        assert(fd_write(pfds[0], "bad", 3U) == -1);
+
+        assert(fd_write(pfds[1], "PIPE_IPC_DATA", 13U) == 13);
+        assert(fd_close(pfds[1]) == 0);
+        kmemset(pbuf, 0, sizeof(pbuf));
+        assert(fd_read(pfds[0], pbuf, sizeof(pbuf) - 1U) == 13);
+        assert(kstrcmp(pbuf, "PIPE_IPC_DATA") == 0);
+        assert(fd_read(pfds[0], pbuf, 16U) == 0);
+        assert(fd_close(pfds[0]) == 0);
+        assert(fd_pipe_active_count() == 0U);
+
+        assert(fd_pipe(pfds) == 0);
+        assert(fd_close(pfds[0]) == 0);
+        assert(fd_write(pfds[1], "x", 1U) == -32);
+        assert(fd_close(pfds[1]) == 0);
+        assert(fd_pipe_active_count() == 0U);
+
+        ramfs_init();
+        assert(ramfs_is_dir("/") && ramfs_is_dir("/etc") && ramfs_is_dir("/tmp"));
+        assert(ramfs_mkdir("/tmp/work"));
+        assert(!ramfs_mkdir("/tmp/work"));
+        assert(ramfs_is_dir("/tmp/work"));
+        assert(!ramfs_write("/tmp/work", "no", 2U, false));
+        assert(!ramfs_read("/tmp/work", pbuf, sizeof(pbuf), NULL));
+
+        elen = elf64_build_ring3_pipe(elf, sizeof(elf));
+        assert(elen > 200U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
+    }
+
 }
 
 int main(void) {

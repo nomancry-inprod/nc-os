@@ -3,6 +3,7 @@
 typedef struct {
     bool   used;
     bool   readonly;
+    bool   is_dir;
     char   path[RAMFS_MAX_PATH];
     char   data[RAMFS_MAX_CONTENT];
     size_t size;
@@ -42,8 +43,59 @@ void ramfs_init(void) {
         "Online Learning: Enabled ('ai train <intent> <phrase>')\n";
 
     kmemset(g_nodes, 0, sizeof(g_nodes));
+    (void)ramfs_mkdir("/etc");
+    (void)ramfs_mkdir("/tmp");
+    (void)ramfs_mkdir("/bin");
+    (void)ramfs_mkdir("/home");
     ramfs_write("/etc/motd", motd, kstrlen(motd), true);
     ramfs_write("/etc/model.info", model_info, kstrlen(model_info), true);
+}
+
+bool ramfs_mkdir(const char *path) {
+    size_t i;
+    int free_slot = -1;
+
+    if (!path_is_valid(path)) {
+        return false;
+    }
+    for (i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (g_nodes[i].used) {
+            if (kstrcmp(g_nodes[i].path, path) == 0) {
+                return false; /* Already exists */
+            }
+        } else if (free_slot < 0) {
+            free_slot = (int)i;
+        }
+    }
+    if (free_slot < 0) {
+        return false;
+    }
+
+    g_nodes[free_slot].used     = true;
+    g_nodes[free_slot].readonly = false;
+    g_nodes[free_slot].is_dir   = true;
+    g_nodes[free_slot].size     = 0U;
+    kstrncpy(g_nodes[free_slot].path, path, RAMFS_MAX_PATH);
+    return true;
+}
+
+bool ramfs_is_dir(const char *path) {
+    size_t i;
+    if (!path) {
+        return false;
+    }
+    if (kstrcmp(path, "/") == 0) {
+        return true;
+    }
+    if (!path_is_valid(path)) {
+        return false;
+    }
+    for (i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (g_nodes[i].used && g_nodes[i].is_dir && kstrcmp(g_nodes[i].path, path) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool ramfs_write(const char *path, const char *data, size_t len, bool readonly) {
@@ -57,7 +109,7 @@ bool ramfs_write(const char *path, const char *data, size_t len, bool readonly) 
     for (i = 0; i < RAMFS_MAX_FILES; i++) {
         if (g_nodes[i].used) {
             if (kstrcmp(g_nodes[i].path, path) == 0) {
-                if (g_nodes[i].readonly) {
+                if (g_nodes[i].readonly || g_nodes[i].is_dir) {
                     return false;
                 }
                 if (len > 0) {
@@ -79,6 +131,7 @@ bool ramfs_write(const char *path, const char *data, size_t len, bool readonly) 
 
     g_nodes[free_slot].used     = true;
     g_nodes[free_slot].readonly = readonly;
+    g_nodes[free_slot].is_dir   = false;
     kstrncpy(g_nodes[free_slot].path, path, RAMFS_MAX_PATH);
     if (len > 0) {
         kmemcpy(g_nodes[free_slot].data, data, len);
@@ -94,7 +147,7 @@ bool ramfs_read(const char *path, char *out_buf, size_t out_cap, size_t *out_len
         return false;
     }
     for (i = 0; i < RAMFS_MAX_FILES; i++) {
-        if (g_nodes[i].used && kstrcmp(g_nodes[i].path, path) == 0) {
+        if (g_nodes[i].used && !g_nodes[i].is_dir && kstrcmp(g_nodes[i].path, path) == 0) {
             size_t to_copy = g_nodes[i].size;
             if (to_copy >= out_cap) {
                 to_copy = out_cap - 1U;
@@ -139,6 +192,7 @@ bool ramfs_stat(const char *path, ramfs_stat_t *out) {
             kstrncpy(out->path, g_nodes[i].path, RAMFS_MAX_PATH);
             out->size     = g_nodes[i].size;
             out->readonly = g_nodes[i].readonly;
+            out->is_dir   = g_nodes[i].is_dir;
             return true;
         }
     }
@@ -156,6 +210,7 @@ size_t ramfs_list(ramfs_stat_t *out, size_t max_items) {
             kstrncpy(out[count].path, g_nodes[i].path, RAMFS_MAX_PATH);
             out[count].size     = g_nodes[i].size;
             out[count].readonly = g_nodes[i].readonly;
+            out[count].is_dir   = g_nodes[i].is_dir;
             count++;
         }
     }

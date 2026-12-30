@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.11.0"
+#define NCOS_VERSION "0.12.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -256,9 +256,12 @@ typedef struct {
     char   path[RAMFS_MAX_PATH];
     size_t size;
     bool   readonly;
+    bool   is_dir;
 } ramfs_stat_t;
 
 void   ramfs_init(void);
+bool   ramfs_mkdir(const char *path);
+bool   ramfs_is_dir(const char *path);
 bool   ramfs_write(const char *path, const char *data, size_t len, bool readonly);
 bool   ramfs_read(const char *path, char *out_buf, size_t out_cap, size_t *out_len);
 bool   ramfs_delete(const char *path);
@@ -407,6 +410,7 @@ bool   ai_mem_load_disk(void);
 #define SYS_WRITE        9U
 #define SYS_CLOSE        10U
 #define SYS_BRK          11U
+#define SYS_PIPE         12U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U
@@ -417,6 +421,8 @@ bool   ai_mem_load_disk(void);
 
 void    fd_reset_table(void);
 size_t  fd_open_count(void);
+size_t  fd_pipe_active_count(void);
+int64_t fd_pipe(int32_t out_fds[2]);
 int64_t fd_open(const char *path, uint32_t flags);
 int64_t fd_read(int fd, void *buf, size_t len);
 int64_t fd_write(int fd, const void *buf, size_t len);
@@ -441,6 +447,7 @@ size_t   elf64_build_ring3_fault(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_fsio(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_brk(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_spin(uint8_t *out_buf, size_t cap, uint32_t exit_code);
+size_t   elf64_build_ring3_pipe(uint8_t *out_buf, size_t cap);
 
 #ifndef NCOS_HOST_TEST
 void     gdt_tss_init(void);

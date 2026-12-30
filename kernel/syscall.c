@@ -73,6 +73,11 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             return (uint64_t)fd_close((int)arg0);
         case SYS_BRK:
             return vmm_brk(cur_vmm, arg0);
+        case SYS_PIPE:
+            if (is_user && !vmm_is_user_range_space(cur_vmm, arg0, sizeof(int32_t) * 2U, true)) {
+                return SYS_EFAULT;
+            }
+            return (uint64_t)fd_pipe((int32_t *)(uintptr_t)arg0);
         default:
             return UINT64_MAX;
     }

@@ -109,7 +109,10 @@ static size_t next_token(const char *s, char *out, size_t out_cap) {
     return i;
 }
 
+static char g_cwd[RAMFS_MAX_PATH] = "/";
+
 static void normalize_ramfs_path(const char *raw, char *out, size_t cap) {
+    size_t len;
     if (!out || cap == 0U) {
         return;
     }
@@ -117,13 +120,44 @@ static void normalize_ramfs_path(const char *raw, char *out, size_t cap) {
         out[0] = '\0';
         return;
     }
+    if (kstrcmp(raw, ".") == 0) {
+        kstrncpy(out, g_cwd, cap);
+        return;
+    }
+    if (kstrcmp(raw, "..") == 0) {
+        size_t clen = kstrlen(g_cwd);
+        kstrncpy(out, g_cwd, cap);
+        if (clen > 1U) {
+            size_t j = clen - 1U;
+            while (j > 0U && out[j] != '/') {
+                j--;
+            }
+            if (j == 0U) {
+                out[1] = '\0';
+            } else {
+                out[j] = '\0';
+            }
+        }
+        return;
+    }
     if (raw[0] == '/') {
         kstrncpy(out, raw, cap);
-    } else {
+    } else if (kstrcmp(g_cwd, "/") == 0) {
         out[0] = '/';
         if (cap > 1U) {
             kstrncpy(out + 1U, raw, cap - 1U);
         }
+    } else {
+        size_t clen = kstrlen(g_cwd);
+        kstrncpy(out, g_cwd, cap);
+        if (clen + 1U < cap) {
+            out[clen] = '/';
+            kstrncpy(out + clen + 1U, raw, cap - clen - 1U);
+        }
+    }
+    len = kstrlen(out);
+    while (len > 1U && out[len - 1U] == '/') {
+        out[--len] = '\0';
     }
 }
 
@@ -262,11 +296,17 @@ static void cmd_ls(void) {
     size_t n = ramfs_list(items, RAMFS_MAX_FILES);
     size_t i;
     for (i = 0; i < n; i++) {
-        kputs(items[i].readonly ? "[RO] " : "[RW] ");
-        kputs(items[i].path);
-        kputs(" (");
-        kprint_u64(items[i].size);
-        kputs(" bytes)\n");
+        if (items[i].is_dir) {
+            kputs("[DIR] ");
+            kputs(items[i].path);
+            kputs("/\n");
+        } else {
+            kputs(items[i].readonly ? "[RO]  " : "[RW]  ");
+            kputs(items[i].path);
+            kputs(" (");
+            kprint_u64(items[i].size);
+            kputs(" bytes)\n");
+        }
     }
 }
 
@@ -541,8 +581,10 @@ static void cmd_ring3(const char *args) {
         elf_len = elf64_build_ring3_fault(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(mode, "brk") == 0) {
         elf_len = elf64_build_ring3_brk(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(mode, "pipe") == 0) {
+        elf_len = elf64_build_ring3_pipe(elf_buf, sizeof(elf_buf));
     } else {
-        kputs("[error] usage: ring3 [hello|fsio|fault|brk|mp]\n");
+        kputs("[error] usage: ring3 [hello|fsio|fault|brk|pipe|mp]\n");
         return;
     }
 
@@ -585,6 +627,10 @@ static void cmd_ring3(const char *args) {
         kputs(" pmm_leaks=");
         kprint_u64(pmm_after.used_pages - pmm_before.used_pages);
         kputs(")");
+    } else if (kstrcmp(mode, "pipe") == 0 && rc == 32) {
+        kputs(" (POSIX pipe IPC verified, pipes_open=");
+        kprint_u64(fd_pipe_active_count());
+        kputs(")");
     }
     kputs("\n");
 }
@@ -614,8 +660,10 @@ static void cmd_mkbin(const char *args) {
         elf_len = elf64_build_ring3_fsio(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(kind, "fault") == 0) {
         elf_len = elf64_build_ring3_fault(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(kind, "pipe") == 0) {
+        elf_len = elf64_build_ring3_pipe(elf_buf, sizeof(elf_buf));
     } else {
-        kputs("[error] unknown binary kind (use hello, probe, fsio, or fault)\n");
+        kputs("[error] unknown binary kind (use hello, probe, fsio, pipe, or fault)\n");
         return;
     }
     if (elf_len == 0U || !ncfs_write(fname, elf_buf, elf_len)) {
@@ -1133,6 +1181,39 @@ static void execute_line(const char *line) {
             kprint_u64(pid);
             kputs("\n");
         }
+    } else if (kstrcmp(cmd, "pwd") == 0) {
+        kputs(g_cwd);
+        kputs("\n");
+    } else if (kstrcmp(cmd, "cd") == 0) {
+        char raw[RAMFS_MAX_PATH];
+        char path[RAMFS_MAX_PATH];
+        next_token(p, raw, sizeof(raw));
+        if (raw[0] == '\0') {
+            kstrncpy(g_cwd, "/", sizeof(g_cwd));
+            return;
+        }
+        normalize_ramfs_path(raw, path, sizeof(path));
+        if (!ramfs_is_dir(path)) {
+            kputs("[error] not a directory: ");
+            kputs(raw);
+            kputs("\n");
+        } else {
+            kstrncpy(g_cwd, path, sizeof(g_cwd));
+        }
+    } else if (kstrcmp(cmd, "mkdir") == 0) {
+        char raw[RAMFS_MAX_PATH];
+        char path[RAMFS_MAX_PATH];
+        next_token(p, raw, sizeof(raw));
+        normalize_ramfs_path(raw, path, sizeof(path));
+        if (path[0] == '\0' || !ramfs_mkdir(path)) {
+            kputs("[error] failed to create directory: ");
+            kputs(raw);
+            kputs("\n");
+        } else {
+            kputs("[ramfs] mkdir ");
+            kputs(path);
+            kputs("\n");
+        }
     } else if (kstrcmp(cmd, "ls") == 0) {
         cmd_ls();
     } else if (kstrcmp(cmd, "cat") == 0) {
@@ -1289,7 +1370,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "ls", "cat", "write", "rm",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "rm",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
