@@ -1,0 +1,93 @@
+CC      := gcc
+AS      := gcc
+LD      := ld
+OBJCOPY := objcopy
+
+CFLAGS  := -std=c99 -ffreestanding -O2 -g \
+           -Wall -Wextra -Wpedantic -Werror \
+           -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wundef \
+           -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+           -fno-pic -fno-pie -fno-stack-protector -mcmodel=small \
+           -Iinclude
+
+ASFLAGS := -c -Iinclude -fno-pic -fno-pie
+LDFLAGS := -T linker.ld -nostdlib -z max-page-size=0x1000 --no-warn-rwx-segments
+
+BUILD   := build
+ISO_DIR := $(BUILD)/isodir
+
+ASM_SRCS := \
+	arch/x86_64/boot.S \
+	arch/x86_64/isr.S \
+	arch/x86_64/switch.S
+
+C_SRCS := \
+	kernel/kstring.c \
+	kernel/serial.c \
+	kernel/vga.c \
+	kernel/console.c \
+	arch/x86_64/idt.c \
+	arch/x86_64/pit.c \
+	arch/x86_64/kbd.c \
+	mm/kheap.c \
+	sched/sched.c \
+	fs/ramfs.c \
+	ai/neuro_core.c \
+	shell/shell.c \
+	kernel/selftest.c \
+	kernel/kernel_main.c
+
+OBJS := $(patsubst %.S,$(BUILD)/%.o,$(ASM_SRCS)) \
+        $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS))
+
+KERNEL_ELF := $(BUILD)/ncos.elf
+KERNEL_ISO := $(BUILD)/ncos.iso
+
+HOST_TEST_BIN := $(BUILD)/host_tests
+HOST_CFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror \
+               -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
+               -fsanitize=address,undefined -fno-sanitize-recover=all \
+               -fno-omit-frame-pointer -Iinclude -DNCOS_HOST_TEST=1
+
+.PHONY: all iso run run-iso test-host clean
+
+all: $(KERNEL_ELF) $(KERNEL_ISO)
+
+$(BUILD)/%.o: %.S
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+$(BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_ELF): $(OBJS) linker.ld
+	@mkdir -p $(BUILD)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+
+iso: $(KERNEL_ISO)
+
+$(KERNEL_ISO): $(KERNEL_ELF)
+	@mkdir -p $(ISO_DIR)/boot/grub
+	cp $(KERNEL_ELF) $(ISO_DIR)/boot/ncos.elf
+	printf 'serial --unit=0 --speed=115200\nterminal_input serial console\nterminal_output serial console\nset timeout=0\nset default=0\nmenuentry "NC-OS x86_64 AI Kernel" {\n    multiboot /boot/ncos.elf\n    boot\n}\n' > $(ISO_DIR)/boot/grub/grub.cfg
+	grub-mkrescue -o $@ $(ISO_DIR) 2>/dev/null
+
+run: $(KERNEL_ISO)
+	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+
+test-host:
+	@mkdir -p $(BUILD)
+	$(CC) $(HOST_CFLAGS) \
+		tests/host_tests.c \
+		kernel/kstring.c \
+		mm/kheap.c \
+		fs/ramfs.c \
+		ai/neuro_core.c \
+		-o $(HOST_TEST_BIN)
+	ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+	./$(HOST_TEST_BIN)
+
+clean:
+	rm -rf $(BUILD)

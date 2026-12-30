@@ -1,0 +1,92 @@
+#include "ncos.h"
+#include "q16.h"
+
+static bool check_case(const char *name, bool cond) {
+    kputs("  [");
+    kputs(cond ? "PASS" : "FAIL");
+    kputs("] ");
+    kputs(name);
+    kputs("\n");
+    return cond;
+}
+
+static void selftest_dummy_task(void *arg) {
+    volatile uint32_t *counter = (volatile uint32_t *)arg;
+    if (counter) {
+        (*counter)++;
+    }
+    sched_yield();
+}
+
+bool kernel_run_selftest(void) {
+    bool all_ok = true;
+
+    kputs("[selftest] running bare-metal kernel verification suite...\n");
+
+    /* 1. KHeap positive + negative tests */
+    {
+        void *p1 = kmalloc(128U);
+        void *p2 = kcalloc(16U, 32U);
+        uint8_t fake_stack_var = 0;
+        all_ok &= check_case("kheap alloc & calloc", p1 != NULL && p2 != NULL);
+        all_ok &= check_case("kheap canary intact", kheap_verify());
+        all_ok &= check_case("kheap free valid ptrs", kfree(p1) && kfree(p2));
+        all_ok &= check_case("kheap NEG: reject double-free", !kfree(p1));
+        all_ok &= check_case("kheap NEG: reject foreign stack ptr", !kfree(&fake_stack_var));
+        all_ok &= check_case("kheap NEG: reject OOM alloc", kmalloc(KHEAP_SIZE + 64U) == NULL);
+    }
+
+    /* 2. RamFS positive + negative tests */
+    {
+        char buf[64];
+        size_t len = 0;
+        all_ok &= check_case("ramfs write/read",
+                             ramfs_write("/tmp/test.txt", "hello_os", 8U, false) &&
+                             ramfs_read("/tmp/test.txt", buf, sizeof(buf), &len) &&
+                             len == 8U && kstrcmp(buf, "hello_os") == 0);
+        all_ok &= check_case("ramfs delete writable", ramfs_delete("/tmp/test.txt"));
+        all_ok &= check_case("ramfs NEG: reject path traversal",
+                             !ramfs_write("/../evil", "x", 1U, false));
+        all_ok &= check_case("ramfs NEG: reject delete readonly /etc/motd",
+                             !ramfs_delete("/etc/motd"));
+    }
+
+    /* 3. Q16.16 fixed-point math + saturation negative test */
+    {
+        q16_t a = q16_from_int(3);
+        q16_t b = q16_from_int(4);
+        all_ok &= check_case("q16 mul 3*4 == 12", q16_mul(a, b) == q16_from_int(12));
+        all_ok &= check_case("q16 NEG: overflow saturates to Q16_MAX",
+                             q16_add(Q16_MAX, Q16_ONE) == Q16_MAX);
+        all_ok &= check_case("q16 NEG: div-by-zero saturates safely",
+                             q16_div(Q16_ONE, 0) == Q16_MAX);
+    }
+
+    /* 4. AI Core classification + live online training + negative test */
+    {
+        ai_infer_result_t r;
+        bool ok_mem = ai_classify("check memory heap leak", &r) && r.intent == INTENT_MEM_DIAG;
+        bool ok_neg = !ai_classify("", &r);
+        bool ok_train = ai_train_sample(INTENT_SECURITY_CHECK, "quantumshield audit", 10U) &&
+                        ai_classify("quantumshield audit", &r) &&
+                        r.intent == INTENT_SECURITY_CHECK;
+        all_ok &= check_case("ai classify MEM_DIAG", ok_mem);
+        all_ok &= check_case("ai live online learning", ok_train);
+        all_ok &= check_case("ai NEG: reject empty query", ok_neg);
+    }
+
+    /* 5. Scheduler real context switch + negative kill PID 0 */
+    {
+        volatile uint32_t ran = 0U;
+        int pid = sched_spawn("st_worker", selftest_dummy_task, (void *)&ran, 5U);
+        if (pid > 0) {
+            sched_yield();
+            sched_yield();
+            sched_kill((uint32_t)pid);
+        }
+        all_ok &= check_case("sched spawn & real x86_64 ctx_switch", pid > 0 && ran > 0U);
+        all_ok &= check_case("sched NEG: reject kill PID 0", !sched_kill(0U));
+    }
+
+    return all_ok;
+}

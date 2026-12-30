@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install bare-metal x86_64 toolchain and QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc binutils make qemu-system-x86 grub-pc-bin grub-common xorriso mtools
+
+      - name: Build x86_64 kernel ELF and bootable ISO (Strict ISO C99)
+        run: make all
+
+      - name: Run host-side ASan + UBSan positive and negative unit tests
+        run: make test-host
+
+      - name: Boot ISO in QEMU x86_64 and run E2E interactive shell tests
+        run: python3 tests/qemu_e2e.py
