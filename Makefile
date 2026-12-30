@@ -40,6 +40,7 @@ C_SRCS := \
 	drivers/virtio_net.c \
 	net/net.c \
 	mm/pmm.c \
+	mm/vmm.c \
 	mm/kheap.c \
 	sched/sched.c \
 	fs/ramfs.c \
@@ -105,6 +106,7 @@ test-host:
 		kernel/kstring.c \
 		kernel/ipc.c \
 		mm/pmm.c \
+	mm/vmm.c \
 		mm/kheap.c \
 		fs/ramfs.c \
 		fs/ncfs.c \

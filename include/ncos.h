@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.5.0"
+#define NCOS_VERSION "0.6.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -140,6 +140,28 @@ bool  kfree(void *ptr);
 bool  kheap_verify(void);
 void  kheap_get_stats(kheap_stats_t *out);
 
+/* ---- Per-Process 4-Level x86_64 VMM / CR3 Isolation (mm/vmm.c) ---- */
+#define VMM_USER_VADDR 0x40000000ULL
+
+typedef struct {
+    uint64_t  cr3;
+    uint64_t *pml4;
+    uint64_t *pdpt;
+    uint64_t *pd;
+    uint64_t *pt;
+    uint64_t  user_vaddr;
+    size_t    num_pages;
+} vmm_space_t;
+
+bool vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out);
+void vmm_destroy_user_space(vmm_space_t *sp);
+bool vmm_translate(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_phys);
+#ifndef NCOS_HOST_TEST
+uint64_t vmm_kernel_cr3(void);
+uint64_t vmm_read_cr3(void);
+void     vmm_write_cr3(uint64_t cr3);
+#endif
+
 /* ---- Kernel Task & Preemptive-Tick Scheduler (sched/sched.c) ---- */
 #define SCHED_MAX_TASKS 16
 #define SCHED_NAME_MAX  24
@@ -172,6 +194,8 @@ void     sched_on_pit_tick(void);
 void     sched_task_exit(void);
 uint32_t sched_current_pid(void);
 uint64_t sched_preempt_count(void);
+uint64_t sched_preempt_switches(void);
+void     sched_maybe_preempt(void);
 size_t   sched_list(task_info_t *out, size_t max_items);
 size_t   sched_active_count(void);
 

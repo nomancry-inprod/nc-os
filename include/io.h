@@ -53,4 +53,14 @@ static inline void cpu_mb(void) {
     __asm__ __volatile__("mfence" : : : "memory");
 }
 
+static inline uint64_t irq_save_disable(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint64_t flags) {
+    __asm__ __volatile__("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+}
+
 #endif /* NCOS_IO_H */

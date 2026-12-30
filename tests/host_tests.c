@@ -52,6 +52,23 @@ static void test_pmm(void) {
     assert(st.used_pages == 0U);
     assert(st.free_pages == PMM_NUM_PAGES);
     assert(st.bad_frees >= 3U);
+
+    /* Per-process 4-level VMM / CR3 isolation positive + negative + 0-leak test */
+    {
+        vmm_space_t sp;
+        uint64_t phys = 0U;
+        assert(!vmm_create_user_space(0x12345ULL, 16384U, &sp)); /* Negative: unaligned */
+        assert(!vmm_create_user_space(0x200000ULL, 0U, &sp));    /* Negative: 0 size */
+        assert(vmm_create_user_space(0x200000ULL, 16384U, &sp));
+        assert(sp.cr3 != 0U && sp.num_pages == 4U);
+        assert(vmm_translate(&sp, VMM_USER_VADDR + 0x123ULL, &phys) && phys == 0x200123ULL);
+        assert(vmm_translate(&sp, VMM_USER_VADDR + 0x3FFFULL, &phys) && phys == 0x203FFFULL);
+        assert(!vmm_translate(&sp, VMM_USER_VADDR + 0x4000ULL, &phys)); /* Negative: unmapped page */
+        assert(!vmm_translate(&sp, 0x80000000ULL, &phys));              /* Negative: unmapped PDPT */
+        vmm_destroy_user_space(&sp);
+        pmm_get_stats(&st);
+        assert(st.used_pages == 0U); /* Zero leaked page-table frames */
+    }
 }
 
 static void test_kheap(void) {
@@ -327,7 +344,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.5.0", 17U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.6.0", 17U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -342,7 +359,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "TOP_FOCUS=", 10U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.5.0", 12U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.6.0", 12U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);

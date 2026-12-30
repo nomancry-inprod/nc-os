@@ -26,6 +26,8 @@ static size_t            g_current = 0;
 static uint32_t          g_next_pid = 1U;
 static volatile uint32_t g_slice_ticks = 0U;
 static volatile uint64_t g_preempt_marks = 0U;
+static volatile uint64_t g_preempt_switches = 0U;
+static volatile bool     g_preempt_pending = false;
 static bool              g_sched_ready = false;
 
 void sched_init(void) {
@@ -39,6 +41,8 @@ void sched_init(void) {
     g_next_pid          = 1U;
     g_slice_ticks       = 0U;
     g_preempt_marks     = 0U;
+    g_preempt_switches  = 0U;
+    g_preempt_pending   = false;
     g_sched_ready       = true;
 }
 
@@ -79,14 +83,14 @@ int sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t prior
     }
     kmemcpy(&entry_addr, &entry, sizeof(entry_addr));
 
-    *(--sp) = 0U;
     *(--sp) = (uint64_t)tramp_addr;
-    *(--sp) = 0U;
-    *(--sp) = 0U;
-    *(--sp) = (uint64_t)entry_addr;
-    *(--sp) = (uint64_t)(uintptr_t)arg;
-    *(--sp) = 0U;
-    *(--sp) = 0U;
+    *(--sp) = 0U; /* rbp */
+    *(--sp) = 0U; /* rbx */
+    *(--sp) = (uint64_t)entry_addr; /* r12 */
+    *(--sp) = (uint64_t)(uintptr_t)arg; /* r13 */
+    *(--sp) = 0U; /* r14 */
+    *(--sp) = 0U; /* r15 */
+    *(--sp) = 0x202U; /* rflags (IF=1) */
 
     g_tasks[slot].rsp = sp;
     return (int)g_tasks[slot].pid;
@@ -128,6 +132,7 @@ void sched_on_pit_tick(void) {
     if (g_slice_ticks >= SCHED_QUANTUM) {
         g_slice_ticks = 0U;
         g_preempt_marks++;
+        g_preempt_pending = true;
     }
 }
 
@@ -146,7 +151,7 @@ void sched_sleep_ms(uint64_t ms) {
     }
 }
 
-void sched_yield(void) {
+static bool sched_switch_locked(void) {
     size_t prev = g_current;
     size_t next = prev;
     size_t i;
@@ -160,7 +165,7 @@ void sched_yield(void) {
     }
 
     if (next == prev) {
-        return;
+        return false;
     }
 
     if (g_tasks[prev].state == TASK_RUNNING) {
@@ -171,6 +176,24 @@ void sched_yield(void) {
     g_current = next;
 
     ctx_switch(&g_tasks[prev].rsp, g_tasks[next].rsp);
+    return true;
+}
+
+void sched_yield(void) {
+    uint64_t flags = irq_save_disable();
+    g_preempt_pending = false;
+    (void)sched_switch_locked();
+    irq_restore(flags);
+}
+
+void sched_maybe_preempt(void) {
+    if (!g_sched_ready || !g_preempt_pending) {
+        return;
+    }
+    g_preempt_pending = false;
+    if (sched_switch_locked()) {
+        g_preempt_switches++;
+    }
 }
 
 void sched_task_exit(void) {
@@ -186,6 +209,10 @@ uint32_t sched_current_pid(void) {
 
 uint64_t sched_preempt_count(void) {
     return g_preempt_marks;
+}
+
+uint64_t sched_preempt_switches(void) {
+    return g_preempt_switches;
 }
 
 size_t sched_list(task_info_t *out, size_t max_items) {

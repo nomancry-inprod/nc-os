@@ -125,6 +125,11 @@ void isr_dispatch(isr_frame_t *frame) {
         uint8_t irq = (uint8_t)(frame->vector - 32U);
         if (irq == 0U) {
             pit_on_tick();
+            pic_send_eoi(irq);
+            if ((frame->cs & 3U) == 0U) {
+                sched_maybe_preempt();
+            }
+            return;
         } else if (irq == 1U) {
             kbd_on_irq();
         }

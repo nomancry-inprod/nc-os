@@ -73,7 +73,8 @@ static void cmd_help(void) {
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
     kputs("  net <info|ping|rpc>        - VirtIO-Net NIC, ICMP ping & UDP:9000 AI-RPC\n");
-    kputs("  ring3                      - Load ELF64 & execute in hardware Ring-3 (CPL=3)\n");
+    kputs("  ring3                      - Load ELF64 in isolated CR3 & run Ring-3 (CPL=3)\n");
+    kputs("  preempt                    - Prove hardware IRQ0 preemption of non-yielding hog\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
@@ -142,6 +143,8 @@ static void cmd_ps(bool show_ticks) {
     if (show_ticks) {
         kputs("[top] preempt_quanta=");
         kprint_u64(sched_preempt_count());
+        kputs(" preempt_switches=");
+        kprint_u64(sched_preempt_switches());
         kputs(" pit_ticks=");
         kprint_u64(pit_ticks());
         kputs("\n");
@@ -318,11 +321,47 @@ static void print_hex_byte(uint8_t b) {
     kputc(hx[b & 0xFU]);
 }
 
+static volatile uint64_t g_hog_iters = 0U;
+
+static void cpu_hog_task(void *arg) {
+    (void)arg;
+    /* Intentionally NEVER calls sched_yield(): only hardware PIT IRQ0 can preempt this! */
+    for (;;) {
+        g_hog_iters++;
+    }
+}
+
+static void cmd_preempt_test(void) {
+    uint64_t sw_before = sched_preempt_switches();
+    uint64_t start_ms;
+    int pid;
+
+    g_hog_iters = 0U;
+    pid = sched_spawn("cpu_hog", cpu_hog_task, NULL, 5U);
+    if (pid < 0) {
+        kputs("[error] failed to spawn cpu_hog\n");
+        return;
+    }
+    start_ms = pit_uptime_ms();
+    while (pit_uptime_ms() - start_ms < 120U) {
+        sched_yield();
+    }
+    (void)sched_kill((uint32_t)pid);
+    kputs("[preempt] hardware IRQ0 preempted non-yielding cpu_hog iters=");
+    kprint_u64(g_hog_iters);
+    kputs(" preempt_switches=+");
+    kprint_u64(sched_preempt_switches() - sw_before);
+    kputs("\n");
+}
+
 static void cmd_ring3(void) {
     uint8_t elf_buf[512];
     size_t elf_len;
     uint64_t entry = 0U;
-    uint64_t user_rsp = (elf_user_arena_base() + 16384U - 16U) & ~(uint64_t)0xFU;
+    vmm_space_t uspace;
+    uint64_t kcr3 = vmm_kernel_cr3();
+    uint64_t user_entry = VMM_USER_VADDR;
+    uint64_t user_rsp   = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
     int64_t rc;
 
     elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
@@ -330,11 +369,24 @@ static void cmd_ring3(void) {
         kputs("[error] ELF64 Ring-3 demo load failed\n");
         return;
     }
-    rc = usermode_enter(entry, user_rsp);
-    kputs("[ring3] exited cleanly with code=");
+    if (!vmm_create_user_space(elf_user_arena_base(), 16384U, &uspace)) {
+        kputs("[error] failed to create isolated CR3 user page tables\n");
+        return;
+    }
+    { uint64_t ucr3 = uspace.cr3;
+    vmm_write_cr3(ucr3);
+    rc = usermode_enter(user_entry, user_rsp);
+    vmm_write_cr3(kcr3);
+    vmm_destroy_user_space(&uspace);
+
+    kputs("[ring3] cr3=");
+    kprint_hex(ucr3); }
+    kputs(" vaddr=");
+    kprint_hex(user_entry);
+    kputs(" exited cleanly with code=");
     kprint_i64(rc);
     if (rc == 43) {
-        kputs(" (CPL=3 hardware verified)\n");
+        kputs(" (CPL=3 + CR3 isolation verified)\n");
     } else {
         kputs("\n");
     }
@@ -687,6 +739,8 @@ static void execute_line(const char *line) {
         cmd_net(p);
     } else if (kstrcmp(cmd, "ring3") == 0) {
         cmd_ring3();
+    } else if (kstrcmp(cmd, "preempt") == 0) {
+        cmd_preempt_test();
     } else if (kstrcmp(cmd, "spawn") == 0) {
         char name[SCHED_NAME_MAX];
         if (*p == '\0') {
