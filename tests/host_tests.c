@@ -230,6 +230,24 @@ static void test_ncfs_and_vec_mem(void) {
     assert(!ai_mem_remember(""));
     assert(ai_mem_recall("persists neural weights", &hit));
     assert(kstrcmp(hit.text, "virtio block driver persists neural weights") == 0);
+
+    /* Vector memory CRC32 serialization round-trip + corruption check */
+    {
+        size_t msz = ai_mem_serialize_size();
+        uint8_t *mblob = (uint8_t *)malloc(msz);
+        size_t mlen = 0U;
+        assert(mblob != NULL);
+        assert(ai_mem_serialize(mblob, msz, &mlen) && mlen == msz);
+        ai_mem_init();
+        assert(ai_mem_count() == 0U);
+        assert(ai_mem_deserialize(mblob, msz));
+        assert(ai_mem_count() == 2U);
+        assert(ai_mem_recall("persists neural weights", &hit));
+        assert(kstrcmp(hit.text, "virtio block driver persists neural weights") == 0);
+        mblob[msz - 1U] ^= 0xAAU; /* Negative: bit-rot must fail CRC32 */
+        assert(!ai_mem_deserialize(mblob, msz));
+        free(mblob);
+    }
 }
 
 

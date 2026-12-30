@@ -311,10 +311,17 @@ typedef struct {
     char    text[AI_MEM_TEXT_MAX];
 } ai_mem_hit_t;
 
+#define AI_MEM_DISK_START_SEC 32U
+
 void   ai_mem_init(void);
 bool   ai_mem_remember(const char *fact);
 bool   ai_mem_recall(const char *query, ai_mem_hit_t *out);
 size_t ai_mem_count(void);
+size_t ai_mem_serialize_size(void);
+bool   ai_mem_serialize(uint8_t *buf, size_t cap, size_t *out_len);
+bool   ai_mem_deserialize(const uint8_t *buf, size_t len);
+bool   ai_mem_persist_disk(void);
+bool   ai_mem_load_disk(void);
 
 /* ---- Software Interrupt int 0x80 Syscalls (kernel/syscall.c) ---- */
 #define SYS_UPTIME       1U

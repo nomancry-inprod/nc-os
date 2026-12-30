@@ -83,6 +83,7 @@ def main():
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
         assert "NC-OS v0.4.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
         print("[E2E Boot 1] Booted NC-OS v0.4.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
@@ -171,6 +172,19 @@ def main():
         out = send_cmd(proc2, "ncfs cat config.txt")
         assert "ai_mode=autonomous" in out, out
         print("[E2E Boot 2] NCFS auto-mounted & persisted config.txt across cold reboot!")
+
+        assert "[init] AI vector RAG memory auto-loaded (2 facts, CRC32 OK)" in boot_out, boot_out
+        out = send_cmd(proc2, "ai recall int 0x80 syscalls")
+        assert "ncos uses int 0x80 syscalls" in out, out
+        print("[E2E Boot 2] Persisted AI vector RAG memory auto-loaded across cold reboot!")
+
+        out = send_cmd(proc2, "write quick.txt relative_path_ok")
+        assert "[ramfs] wrote 16 bytes to /quick.txt" in out, out
+        out = send_cmd(proc2, "cat quick.txt")
+        assert "relative_path_ok" in out, out
+        out = send_cmd(proc2, "rm quick.txt")
+        assert "[ramfs] deleted /quick.txt" in out, out
+        print("[E2E Boot 2] Relative-path RamFS write/cat/rm OK!")
 
         out = send_cmd(proc2, "ai load")
         assert "loaded & verified AI weights from VirtIO disk (CRC32 OK)" in out, out

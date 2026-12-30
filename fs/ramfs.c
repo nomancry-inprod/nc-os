@@ -33,7 +33,7 @@ static bool path_is_valid(const char *path) {
 
 void ramfs_init(void) {
     const char *motd =
-        "NC-OS v0.1.0 (x86_64 Bare-Metal AI Kernel)\n"
+        "NC-OS v" NCOS_VERSION " (" NCOS_ARCH " Bare-Metal AI Kernel)\n"
         "Built from scratch in Strict ISO C99 + GAS Assembly.\n"
         "Type 'help' for commands or 'ai ask <query>' for the neural core.\n";
     const char *model_info =

@@ -135,3 +135,123 @@ size_t ai_mem_count(void) {
     }
     return c;
 }
+
+#define AI_MEM_MAGIC 0x4D4D434EU /* 'NCMM' */
+
+typedef struct {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t crc32;
+    char     texts[AI_MEM_MAX_ITEMS][AI_MEM_TEXT_MAX];
+} ai_mem_blob_t;
+
+size_t ai_mem_serialize_size(void) {
+    return sizeof(ai_mem_blob_t);
+}
+
+bool ai_mem_serialize(uint8_t *buf, size_t cap, size_t *out_len) {
+    ai_mem_blob_t blob;
+    size_t i;
+    uint32_t n = 0U;
+
+    if (!buf || cap < sizeof(ai_mem_blob_t)) {
+        return false;
+    }
+    kmemset(&blob, 0, sizeof(blob));
+    blob.magic = AI_MEM_MAGIC;
+    for (i = 0; i < AI_MEM_MAX_ITEMS; i++) {
+        if (g_vmem[i].used && n < AI_MEM_MAX_ITEMS) {
+            kstrncpy(blob.texts[n], g_vmem[i].text, AI_MEM_TEXT_MAX);
+            n++;
+        }
+    }
+    blob.count = n;
+    blob.crc32 = kcrc32(blob.texts, sizeof(blob.texts));
+    kmemcpy(buf, &blob, sizeof(blob));
+    if (out_len) {
+        *out_len = sizeof(blob);
+    }
+    return true;
+}
+
+bool ai_mem_deserialize(const uint8_t *buf, size_t len) {
+    ai_mem_blob_t blob;
+    uint32_t crc;
+    uint32_t i;
+
+    if (!buf || len < sizeof(ai_mem_blob_t)) {
+        return false;
+    }
+    kmemcpy(&blob, buf, sizeof(blob));
+    if (blob.magic != AI_MEM_MAGIC || blob.count > AI_MEM_MAX_ITEMS) {
+        return false;
+    }
+    crc = kcrc32(blob.texts, sizeof(blob.texts));
+    if (crc != blob.crc32) {
+        return false;
+    }
+    ai_mem_init();
+    for (i = 0; i < blob.count; i++) {
+        blob.texts[i][AI_MEM_TEXT_MAX - 1U] = '\0';
+        if (!ai_mem_remember(blob.texts[i])) {
+            ai_mem_init();
+            return false;
+        }
+    }
+    return true;
+}
+
+#ifndef NCOS_HOST_TEST
+bool ai_mem_persist_disk(void) {
+    size_t need = ai_mem_serialize_size();
+    size_t nsec = (need + 511U) / 512U;
+    uint8_t *buf;
+    size_t out_len = 0U;
+    size_t i;
+
+    if (!virtio_blk_ready()) {
+        return false;
+    }
+    buf = (uint8_t *)kcalloc(nsec, 512U);
+    if (!buf) {
+        return false;
+    }
+    if (!ai_mem_serialize(buf, nsec * 512U, &out_len)) {
+        kfree(buf);
+        return false;
+    }
+    for (i = 0; i < nsec; i++) {
+        if (!virtio_blk_write_sector(AI_MEM_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+            kfree(buf);
+            return false;
+        }
+    }
+    kfree(buf);
+    return true;
+}
+
+bool ai_mem_load_disk(void) {
+    size_t need = ai_mem_serialize_size();
+    size_t nsec = (need + 511U) / 512U;
+    uint8_t *buf;
+    size_t i;
+    bool ok;
+
+    if (!virtio_blk_ready()) {
+        return false;
+    }
+    buf = (uint8_t *)kcalloc(nsec, 512U);
+    if (!buf) {
+        return false;
+    }
+    for (i = 0; i < nsec; i++) {
+        if (!virtio_blk_read_sector(AI_MEM_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+            kfree(buf);
+            return false;
+        }
+    }
+    ok = ai_mem_deserialize(buf, nsec * 512U);
+    kfree(buf);
+    return ok;
+}
+#endif

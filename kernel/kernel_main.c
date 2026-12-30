@@ -83,6 +83,11 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     ai_attn_init();
     ai_mem_init();
     kputs("[init] NC-MLP-Q16 + Q16 Self-Attention + EWMA reflex engine ready\n");
+    if (virtio_blk_ready() && ai_mem_load_disk() && ai_mem_count() > 0U) {
+        kputs("[init] AI vector RAG memory auto-loaded (");
+        kprint_u64(ai_mem_count());
+        kputs(" facts, CRC32 OK)\n");
+    }
 
     cpu_sti();
     kputs("[init] Hardware interrupts enabled (STI)\n\n");

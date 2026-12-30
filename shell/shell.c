@@ -35,6 +35,24 @@ static size_t next_token(const char *s, char *out, size_t out_cap) {
     return i;
 }
 
+static void normalize_ramfs_path(const char *raw, char *out, size_t cap) {
+    if (!out || cap == 0U) {
+        return;
+    }
+    if (!raw || raw[0] == '\0') {
+        out[0] = '\0';
+        return;
+    }
+    if (raw[0] == '/') {
+        kstrncpy(out, raw, cap);
+    } else {
+        out[0] = '/';
+        if (cap > 1U) {
+            kstrncpy(out + 1U, raw, cap - 1U);
+        }
+    }
+}
+
 static void print_2d(uint8_t v) {
     if (v < 10U) {
         kputc('0');
@@ -698,13 +716,15 @@ static void execute_line(const char *line) {
     } else if (kstrcmp(cmd, "ls") == 0) {
         cmd_ls();
     } else if (kstrcmp(cmd, "cat") == 0) {
+        char raw[RAMFS_MAX_PATH];
         char path[RAMFS_MAX_PATH];
         char buf[RAMFS_MAX_CONTENT];
         size_t len = 0;
-        next_token(p, path, sizeof(path));
+        next_token(p, raw, sizeof(raw));
+        normalize_ramfs_path(raw, path, sizeof(path));
         if (!ramfs_read(path, buf, sizeof(buf), &len)) {
             kputs("[error] file not found or invalid path: ");
-            kputs(path);
+            kputs(raw);
             kputs("\n");
         } else {
             kputs(buf);
@@ -713,9 +733,11 @@ static void execute_line(const char *line) {
             }
         }
     } else if (kstrcmp(cmd, "write") == 0) {
+        char raw[RAMFS_MAX_PATH];
         char path[RAMFS_MAX_PATH];
-        size_t plen = next_token(p, path, sizeof(path));
+        size_t plen = next_token(p, raw, sizeof(raw));
         const char *content = skip_spaces(p + plen);
+        normalize_ramfs_path(raw, path, sizeof(path));
         if (path[0] == '\0' || *content == '\0') {
             kputs("[error] usage: write <path> <text>\n");
             return;
@@ -730,11 +752,13 @@ static void execute_line(const char *line) {
             kputs("\n");
         }
     } else if (kstrcmp(cmd, "rm") == 0) {
+        char raw[RAMFS_MAX_PATH];
         char path[RAMFS_MAX_PATH];
-        next_token(p, path, sizeof(path));
+        next_token(p, raw, sizeof(raw));
+        normalize_ramfs_path(raw, path, sizeof(path));
         if (!ramfs_delete(path)) {
             kputs("[error] cannot delete file (readonly or not found): ");
-            kputs(path);
+            kputs(raw);
             kputs("\n");
         } else {
             kputs("[ramfs] deleted ");
@@ -757,9 +781,10 @@ static void execute_line(const char *line) {
             cmd_ai_attn(rest);
         } else if (kstrcmp(sub, "remember") == 0) {
             if (ai_mem_remember(rest)) {
+                bool persisted = ai_mem_persist_disk();
                 kputs("[ai-mem] stored fact (count=");
                 kprint_u64(ai_mem_count());
-                kputs(")\n");
+                kputs(persisted ? ", persisted)\n" : ")\n");
             } else {
                 kputs("[error] ai remember failed\n");
             }
@@ -791,7 +816,7 @@ static void execute_line(const char *line) {
                 kputs("[error] training failed\n");
             }
         } else {
-            kputs("[error] usage: ai <ask|train|save|load|attn|reflex> ...\n");
+            kputs("[error] usage: ai <ask|train|save|load|attn|remember|recall|reflex> ...\n");
         }
     } else if (kstrcmp(cmd, "selftest") == 0) {
         bool ok = kernel_run_selftest();
