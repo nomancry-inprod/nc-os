@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.7.0"
+#define NCOS_VERSION "0.8.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -282,6 +282,18 @@ bool        ai_classify(const char *query, ai_infer_result_t *out);
 bool        ai_train_sample(ai_intent_t target, const char *phrase, uint32_t epochs);
 void        ai_reflex_update(size_t mem_used, size_t mem_total, size_t active_tasks, size_t max_tasks, ai_reflex_state_t *out);
 void        ai_get_stats(uint32_t *out_inferences, uint32_t *out_updates);
+
+typedef struct {
+    uint64_t          cycles;
+    uint64_t          canary_checks;
+    uint64_t          canary_failures;
+    int32_t           peak_pressure_q16;
+    ai_reflex_level_t last_level;
+} ai_agent_stats_t;
+
+#ifndef NCOS_HOST_TEST
+void ai_watchdog_get_stats(ai_agent_stats_t *out);
+#endif
 size_t      ai_serialize_size(void);
 bool        ai_serialize(uint8_t *buf, size_t cap, size_t *out_len);
 bool        ai_deserialize(const uint8_t *buf, size_t len);

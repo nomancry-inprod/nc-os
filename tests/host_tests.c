@@ -369,7 +369,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.7.0", 17U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.8.0", 17U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -386,7 +386,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.7.0", 12U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.8.0", 12U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);

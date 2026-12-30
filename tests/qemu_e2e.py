@@ -109,13 +109,13 @@ def main():
     proc = start_qemu(iso_path, disk_path, udp_port=udp_port)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.7.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.8.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.7.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.8.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.7.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.8.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -199,7 +199,7 @@ def main():
 
         # Live external host -> QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS UDP:9000 AI-RPC!
         r = udp_rpc(udp_port, "PING")
-        assert r == "PONG NC-OS v0.7.0", r
+        assert r == "PONG NC-OS v0.8.0", r
         r = udp_rpc(udp_port, "ASK check memory and heap")
         assert r.startswith("INTENT=MEM_DIAG"), r
         r = udp_rpc(udp_port, "REMEMBER remote udp rpc works over virtio net")
@@ -211,7 +211,7 @@ def main():
         r = udp_rpc(udp_port, "XFORM bare metal neural kernel")
         assert r.startswith("HEADS=2 H0="), r
         r = udp_rpc(udp_port, "STATUS")
-        assert "NC-OS v0.7.0" in r and "RAG_FACTS=3" in r, r
+        assert "NC-OS v0.8.0" in r and "RAG_FACTS=3" in r, r
 
         out = send_cmd(proc, "net rpc")
         assert "UDP port=9000 ip=10.0.2.15 handled=7" in out, out
@@ -227,7 +227,7 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.7.0" in boot_out, boot_out
+        assert "NC-OS v0.8.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
@@ -263,13 +263,27 @@ def main():
         assert "intent=SECURITY_CHECK" in out, out
         print("[E2E Boot 2] Loaded CRC32 AI weights & recalled 'hypervisor_guard' -> SECURITY_CHECK!")
 
+        out = send_cmd(proc2, "check memory and heap status")
+        assert "[ai-router] natural-language query" in out and "intent=MEM_DIAG" in out and "canary=OK" in out, out
+        print("[E2E Boot 2] Natural-language Autonomous AI Shell Router OK!")
+
+        out = send_cmd(proc2, "ai agent audit")
+        assert "[ai-agent] audit=ALL_HEALTHY" in out and "ncfs=MOUNTED" in out, out
+        print("[E2E Boot 2] Autonomous Watchdog Agent Audit OK:", out.strip().splitlines()[-2])
+
+        out = send_cmd(proc2, "history")
+        assert "check memory and heap status" in out, out
+        out = send_cmd(proc2, "!!")
+        assert "[replay] history" in out, out
+        print("[E2E Boot 2] Interactive Shell History + !! Replay OK!")
+
         out = send_cmd(proc2, "nonexistent_cmd_404")
         assert "unknown command: nonexistent_cmd_404" in out, out
 
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.7.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.8.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):

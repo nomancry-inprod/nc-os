@@ -1,44 +1,61 @@
-# NC-OS v0.4.0 — Bare-Metal x86_64 AI Operating System Kernel
+# NC-OS
 
-`nc-os` is a zero-dependency, bare-metal **x86_64 AI OS kernel** built from scratch in **Strict ISO C99** (`-std=c99 -ffreestanding -Wall -Wextra -Wpedantic -Werror -mno-sse -mno-sse2`) and **x86_64 GAS Assembly**.
+Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict ISO C99 + x86_64 GAS Assembly**, with zero external libraries (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode) and verified end-to-end on QEMU x86_64.
 
-## Architecture
+## Architecture (`v0.8.0`)
 
-| Subsystem | Files | Description |
-|---|---|---|
-| **Bootloader & Long Mode** | `arch/x86_64/boot.S`, `linker.ld` | Multiboot1 header -> 32-bit protected mode -> 4-level paging (1 GiB 2 MiB huge pages) -> 64-bit GDT -> Long Mode -> `kernel_main()` |
-| **Interrupts, Timer, RTC & I/O** | `arch/x86_64/idt.c`, `isr.S`, `pit.c`, `kbd.c`, `rtc.c`, `kernel/serial.c`, `vga.c`, `console.c` | 256-entry 64-bit IDT, 8259A PIC remapping, 100 Hz 8254 PIT timer, CMOS RTC UTC clock (`date`), PS/2 Keyboard IRQ1, 16550 UART COM1 + 80x25 VGA dual console |
-| **Memory Management** | `mm/pmm.c`, `mm/kheap.c` | 4 KiB bitmap Physical Page Frame Allocator (4 MiB pool) + 2 MiB free-list kernel heap with 16-byte alignment, coalescing, magic canaries (`0x4E434F53`), and double-free/OOM guards |
-| **Scheduler, IPC & Syscalls** | `sched/sched.c`, `arch/x86_64/switch.S`, `kernel/ipc.c`, `kernel/syscall.c` | x86_64 context switcher (`rbp, rbx, r12-r15, rsp`), PIT tick accounting, `TASK_SLEEPING` wakeups, kernel IPC mailbox bus, and real `int 0x80` software-interrupt syscall gate |
-| **PCI, VirtIO-Blk & NCFS** | `drivers/pci.c`, `drivers/virtio_blk.c`, `fs/ncfs.c`, `fs/ramfs.c` | PCI Bus 0 enumerator + Legacy VirtIO-Blk 512B sector I/O + **NCFS** CRC32-verified persistent disk filesystem (`ncfs format/ls/write/cat/rm`, auto-mounted on boot) + RamFS |
-| **Bare-Metal Q16.16 AI Core** | `include/q16.h`, `ai/neuro_core.c`, `ai/tiny_attn.c`, `ai/vec_mem.c` | Pure integer **Q16.16** residual MLP (`64 -> 16 ReLU -> 6`), live online training (`ai train`), **CRC32 VirtIO persistence** (`ai save`/`ai load`), **Scaled Dot-Product Self-Attention** (`ai attn`), **Vector RAG Memory** (`ai remember`/`ai recall`), and EWMA reflex controller (`ai reflex`) |
-| **Ring-3 User-Mode & ELF64** | `arch/x86_64/gdt_tss.c`, `usermode.S`, `kernel/elf_loader.c` | Full 64-bit GDT (Ring-0 + Ring-3) + 64-bit TSS, validated ELF64 loader, `iretq` Ring-3 (`CPL=3`) execution with `int 0x80` syscalls (`ring3`) |
-| **VirtIO-Net & TCP/IP Stack** | `drivers/virtio_net.c`, `net/net.c` | Legacy VirtIO-Net PCI NIC driver (`0x1AF4:0x1000`) + Ethernet, ARP, IPv4, and ICMP Echo (`net info`, `net ping` to `10.0.2.2`) |
-| **Interactive Shell & Tests** | `shell/shell.c`, `kernel/selftest.c`, `tests/` | Dual VGA+Serial shell, in-kernel self-tests, host ASan+UBSan test suite, and automated 2-boot QEMU x86_64 E2E persistence verifier |
+- **Boot & CPU (`arch/x86_64/`)**: Multiboot1 bootstrap → 4-level paging → 64-bit Long Mode, 64-bit GDT (Ring-0 + Ring-3 segments) + 16-byte TSS, 64-bit IDT + remapped 8259A PIC, 100 Hz 8254 PIT timer, PS/2 Keyboard (IRQ1), CMOS RTC UTC clock, and `int 0x80` software-interrupt syscall gate (DPL=3).
+- **Memory (`mm/`)**:
+  - 4 KiB bitmap Physical Memory Manager (`pmm.c`, 1024 frames = 4 MiB) with double-free and alignment guards.
+  - 2 MiB Kernel Heap (`kheap.c`) with `0x4E434F53` magic canary verification.
+  - Per-process 4-level x86_64 Virtual Memory Manager (`vmm.c`) with isolated `CR3` page tables mapping Ring-3 binaries at `0x40000000` (zero leaked frames on teardown).
+- **Preemptive Scheduler & IPC (`sched/`, `kernel/ipc.c`)**:
+  - True hardware PIT IRQ0 preemptive context switching (`ctx_switch` preserving callee-saved GPRs + `RFLAGS`), priority task table, `sched_sleep_ms`, and kernel IPC mailbox bus.
+- **Ring-3 Userland & ELF64 Loader (`kernel/elf_loader.c`, `arch/x86_64/usermode.S`)**:
+  - Strict ELF64 header/machine/`PT_LOAD` validator and loader supporting `0x40000000` isolated `CR3` execution in hardware `CPL=3` via `iretq` + `int 0x80` (`SYS_UPTIME`, `SYS_GETPID`, `SYS_ACTIVE_TASKS`, `SYS_AI_REMEMBER`, `SYS_PRINT`, `SYS_EXIT`).
+  - Install and run standalone Ring-3 ELF64 binaries directly from persistent NCFS disk (`mkbin <hello|probe> <file>`, `exec <file>`).
+- **Storage & Filesystems (`drivers/pci.c`, `drivers/virtio_blk.c`, `fs/`)**:
+  - PCI Bus 0 enumerator + Legacy VirtIO-Blk driver (`0x1AF4:0x1001`).
+  - In-memory `RamFS` with `..` traversal and read-only guards.
+  - Persistent CRC32-verified `NCFS` block filesystem (auto-mounts on boot, survives cold reboots).
+- **Networking & Live UDP AI-RPC (`drivers/virtio_net.c`, `net/net.c`)**:
+  - Legacy VirtIO-Net PCI NIC driver (`0x1AF4:0x1000`, dual RX/TX virtqueues).
+  - Ethernet + ARP client/responder + IPv4 + ICMP Echo (`net ping` → `10.0.2.2`) + RFC 768 UDP stack.
+  - Background `net_rpc_daemon` listening on `10.0.2.15:9000` serving live remote `PING`, `ASK`, `RECALL`, `REMEMBER`, `ATTN`, `XFORM`, and `STATUS` queries over UDP.
+- **Pure-Integer Q16.16 AI Core (`ai/`)**:
+  - `NC-MLP-Q16` (`64 → 16 ReLU → 6` + residual linear skip layer) with live online training (`ai train`) and CRC32 VirtIO-Blk persistence (`ai save` / `ai load`).
+  - Single-Head Self-Attention (`ai attn`) and **2-Head Quantized Tiny Transformer Block** (`ai xform`: 2-head MHA + residual + Q16 LayerNorm + ReLU FFN).
+  - Persistent Q16.16 Associative Vector Memory / In-Kernel RAG (`ai remember` / `ai recall`, auto-persisted with CRC32 to sectors `32..36` and auto-loaded on boot).
+  - Closed-loop EWMA reflex watchdog (`ai reflex`, `ai agent`, `ai agent audit`).
+- **AI-Native Interactive Shell (`shell/shell.c`)**:
+  - Automatic natural-language query router (`? <query>` or direct multi-word sentences), command history (`history`, `!!`, `!N`, Up/Down arrow keys), and built-in `selftest`.
 
-## Build & Run
+## Disk Layout (VirtIO-Blk)
 
-### Prerequisites (Debian/Ubuntu)
+| Sectors | Contents |
+| --- | --- |
+| `8..23` | `NCAI` — CRC32-protected `NC-MLP-Q16` neural weights |
+| `32..36` | `NCMM` — CRC32-protected Q16.16 Vector RAG memory (auto-loaded on boot) |
+| `64..195` | `NCFS` — Persistent CRC32 block filesystem (superblock, directory, 16 × 4 KiB blocks) |
+
+## Build & Verification
+
+Requirements: `gcc`, `ld`, `grub-mkrescue`, `xorriso`, `mtools`, `qemu-system-x86_64`, `python3`.
+
 ```bash
-sudo apt-get install gcc binutils make qemu-system-x86 grub-pc-bin grub-common xorriso mtools
-```
+# 1. Build kernel ELF + bootable ISO (strict ISO C99, 0 warnings)
+make clean && make all
 
-### Build Kernel ELF + Bootable ISO
-```bash
-make all
-```
+# 2. Run host-side unit tests with AddressSanitizer + UBSan
+make test-host
 
-### Boot in QEMU (with Persistent VirtIO-Blk Disk)
-```bash
+# 3. Run 2-boot QEMU x86_64 E2E suite (VirtIO-Blk, VirtIO-Net, Ring-3 CR3, IRQ0 Preemption, Live UDP AI-RPC, Cold Reboot)
+python3 tests/qemu_e2e.py
+
+# 4. Boot interactively in QEMU with persistent disk & UDP AI-RPC port forward
 make run-disk
 ```
-Or RAM-only without a disk:
-```bash
-make run
-```
 
-### Verify (Host ASan/UBSan + 2-Boot QEMU E2E Persistence)
-```bash
-make test-host
-python3 tests/qemu_e2e.py
-```
+## License
+
+MIT — see [LICENSE](LICENSE).

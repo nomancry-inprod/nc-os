@@ -1,6 +1,80 @@
 #include "ncos.h"
 
 #define SHELL_LINE_MAX    256U
+#define SHELL_HIST_MAX    16U
+
+static char   g_hist[SHELL_HIST_MAX][SHELL_LINE_MAX];
+static size_t g_hist_count = 0U;
+static bool   g_ai_auto_route = true;
+
+static void hist_push(const char *line) {
+    size_t i;
+    if (!line || line[0] == '\0' || line[0] == '!') {
+        return;
+    }
+    if (g_hist_count > 0U && kstrcmp(g_hist[g_hist_count - 1U], line) == 0) {
+        return;
+    }
+    if (g_hist_count < SHELL_HIST_MAX) {
+        kstrncpy(g_hist[g_hist_count], line, SHELL_LINE_MAX);
+        g_hist_count++;
+    } else {
+        for (i = 1U; i < SHELL_HIST_MAX; i++) {
+            kstrncpy(g_hist[i - 1U], g_hist[i], SHELL_LINE_MAX);
+        }
+        kstrncpy(g_hist[SHELL_HIST_MAX - 1U], line, SHELL_LINE_MAX);
+    }
+}
+
+static void cmd_history(void) {
+    size_t i;
+    if (g_hist_count == 0U) {
+        kputs("[history] empty\n");
+        return;
+    }
+    for (i = 0U; i < g_hist_count; i++) {
+        kprint_u64(i + 1U);
+        kputs("  ");
+        kputs(g_hist[i]);
+        kputs("\n");
+    }
+}
+
+static void cmd_ai_agent(const char *sub) {
+    ai_agent_stats_t st;
+    ai_watchdog_get_stats(&st);
+    if (sub && kstrcmp(sub, "audit") == 0) {
+        bool heap_ok = kheap_verify();
+        pmm_stats_t ps;
+        pmm_get_stats(&ps);
+        kputs("[ai-agent] audit=");
+        kputs((heap_ok && st.canary_failures == 0U) ? "ALL_HEALTHY" : "DEGRADED");
+        kputs(" kheap_canary=");
+        kputs(heap_ok ? "OK" : "CORRUPT");
+        kputs(" pmm_free=");
+        kprint_u64(ps.free_pages);
+        kputs(" ncfs=");
+        kputs(ncfs_is_mounted() ? "MOUNTED" : "UNMOUNTED");
+        kputs(" udp_rpc=");
+        kprint_u64(net_rpc_handled_count());
+        kputs(" rag_facts=");
+        kprint_u64(ai_mem_count());
+        kputs(" preempt_sw=");
+        kprint_u64(sched_preempt_switches());
+        kputs("\n");
+        return;
+    }
+    kputs("[ai-agent] watchdog_cycles=");
+    kprint_u64(st.cycles);
+    kputs(" canary_checks=");
+    kprint_u64(st.canary_checks);
+    kputs(" failures=");
+    kprint_u64(st.canary_failures);
+    kputs(" peak_pressure=");
+    kprint_q16(st.peak_pressure_q16);
+    kputs(" auto_route=");
+    kputs(g_ai_auto_route ? "ON\n" : "OFF\n");
+}
 #define AI_DISK_START_SEC 8U
 
 static void agent_worker_entry(void *arg) {
@@ -82,7 +156,9 @@ static void cmd_help(void) {
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
     kputs("  ai attn|xform <sentence>   - Run Q16.16 Self-Attention / 2-Head Transformer\n");
     kputs("  ai remember|recall <text>  - Q16.16 vector associative memory (RAG)\n");
-    kputs("  ai reflex                  - Deterministic EWMA reflex telemetry\n");
+    kputs("  ai reflex | ai agent [audit] - EWMA reflex & autonomous watchdog audit\n");
+    kputs("  ai auto <on|off> | ? <msg> - Natural-language AI shell router\n");
+    kputs("  history | !! | !<n>        - Command history & replay (Up/Down arrows)\n");
     kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
 }
 
@@ -822,6 +898,21 @@ static void cmd_ai_ask(const char *query) {
     }
 }
 
+static void cmd_ai_natural(const char *query) {
+    ai_mem_hit_t hit;
+    kputs("[ai-router] natural-language query -> \"");
+    kputs(query);
+    kputs("\"\n");
+    if (ai_mem_recall(query, &hit) && hit.score_q16 >= 3276) {
+        kputs("[ai-router] recalled memory (score=");
+        kprint_q16(hit.score_q16);
+        kputs("): ");
+        kputs(hit.text);
+        kputs("\n");
+    }
+    cmd_ai_ask(query);
+}
+
 static void execute_line(const char *line) {
     const char *p = skip_spaces(line);
     char cmd[32];
@@ -968,6 +1059,18 @@ static void execute_line(const char *line) {
             cmd_ai_ask(rest);
         } else if (kstrcmp(sub, "reflex") == 0) {
             cmd_ai_reflex();
+        } else if (kstrcmp(sub, "agent") == 0) {
+            cmd_ai_agent(rest);
+        } else if (kstrcmp(sub, "auto") == 0) {
+            if (kstrcmp(rest, "on") == 0) {
+                g_ai_auto_route = true;
+                kputs("[ai-router] natural-language auto-routing ON\n");
+            } else if (kstrcmp(rest, "off") == 0) {
+                g_ai_auto_route = false;
+                kputs("[ai-router] natural-language auto-routing OFF\n");
+            } else {
+                kputs("[error] usage: ai auto <on|off>\n");
+            }
         } else if (kstrcmp(sub, "save") == 0) {
             cmd_ai_save();
         } else if (kstrcmp(sub, "load") == 0) {
@@ -1020,8 +1123,18 @@ static void execute_line(const char *line) {
         kputs(ok ? "[selftest] ALL PASSED\n" : "[selftest] FAILED\n");
     } else if (kstrcmp(cmd, "reboot") == 0) {
         arch_reboot();
+    } else if (kstrcmp(cmd, "history") == 0) {
+        cmd_history();
+    } else if (kstrcmp(cmd, "?") == 0) {
+        if (*p == '\0') {
+            kputs("[error] usage: ? <natural language query>\n");
+        } else {
+            cmd_ai_natural(p);
+        }
     } else if (kstrcmp(cmd, "halt") == 0) {
         arch_shutdown_qemu(0U);
+    } else if (g_ai_auto_route && *p != '\0') {
+        cmd_ai_natural(skip_spaces(line));
     } else {
         kputs("[error] unknown command: ");
         kputs(cmd);
@@ -1029,13 +1142,24 @@ static void execute_line(const char *line) {
     }
 }
 
+static void shell_replace_line(char *line, size_t *len, const char *replacement) {
+    while (*len > 0U) {
+        (*len)--;
+        kputs("\b \b");
+    }
+    kstrncpy(line, replacement, SHELL_LINE_MAX);
+    *len = kstrlen(line);
+    kputs(line);
+}
+
 void shell_run(void) {
     char line[SHELL_LINE_MAX];
     size_t len;
 
     for (;;) {
+        size_t hist_cursor = g_hist_count;
         kputs("nc-os> ");
-        len = 0;
+        len = 0U;
         for (;;) {
             char c = kgetc_blocking();
             if (c == '\r' || c == '\n') {
@@ -1043,20 +1167,72 @@ void shell_run(void) {
                 line[len] = '\0';
                 break;
             }
+            if (c == 0x1B) {
+                /* Handle ANSI Up/Down arrow keys: ESC [ A / ESC [ B */
+                char c1 = kgetc_blocking();
+                if (c1 == '[') {
+                    char c2 = kgetc_blocking();
+                    if (c2 == 'A' && g_hist_count > 0U) {
+                        if (hist_cursor > 0U) {
+                            hist_cursor--;
+                        }
+                        shell_replace_line(line, &len, g_hist[hist_cursor]);
+                    } else if (c2 == 'B' && g_hist_count > 0U) {
+                        if (hist_cursor + 1U < g_hist_count) {
+                            hist_cursor++;
+                            shell_replace_line(line, &len, g_hist[hist_cursor]);
+                        } else {
+                            hist_cursor = g_hist_count;
+                            shell_replace_line(line, &len, "");
+                        }
+                    }
+                }
+                continue;
+            }
             if (c == '\b' || c == 0x7F) {
-                if (len > 0) {
+                if (len > 0U) {
                     len--;
                     kputs("\b \b");
                 }
                 continue;
             }
-            if ((unsigned char)c >= 0x20U && (unsigned char)c < 0x7FU) {
-                if (len + 1U < SHELL_LINE_MAX) {
-                    line[len++] = c;
-                    kputc(c);
-                }
+            if ((unsigned char)c >= 0x20U && (unsigned char)c < 0x7FU && len + 1U < SHELL_LINE_MAX) {
+                line[len++] = c;
+                kputc(c);
             }
         }
-        execute_line(line);
+        {
+            const char *trimmed = skip_spaces(line);
+            if (trimmed[0] == '\0') {
+                continue;
+            }
+            if (kstrcmp(trimmed, "!!") == 0) {
+                if (g_hist_count == 0U) {
+                    kputs("[error] history empty\n");
+                    continue;
+                }
+                kstrncpy(line, g_hist[g_hist_count - 1U], SHELL_LINE_MAX);
+                kputs("[replay] ");
+                kputs(line);
+                kputs("\n");
+                execute_line(line);
+                continue;
+            }
+            if (trimmed[0] == '!' && trimmed[1] != '\0') {
+                uint64_t idx = 0U;
+                if (!kparse_u64(trimmed + 1U, &idx) || idx == 0U || idx > (uint64_t)g_hist_count) {
+                    kputs("[error] history entry not found\n");
+                    continue;
+                }
+                kstrncpy(line, g_hist[idx - 1U], SHELL_LINE_MAX);
+                kputs("[replay] ");
+                kputs(line);
+                kputs("\n");
+                execute_line(line);
+                continue;
+            }
+            hist_push(trimmed);
+            execute_line(trimmed);
+        }
     }
 }

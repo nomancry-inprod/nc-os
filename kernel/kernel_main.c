@@ -3,12 +3,30 @@
 
 void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr);
 
+static ai_agent_stats_t g_watchdog_stats;
+
+void ai_watchdog_get_stats(ai_agent_stats_t *out) {
+    if (out) {
+        *out = g_watchdog_stats;
+    }
+}
+
 static void ai_watchdog_task(void *arg) {
     (void)arg;
     for (;;) {
         kheap_stats_t hs;
+        ai_reflex_state_t rs;
         kheap_get_stats(&hs);
-        ai_reflex_update(hs.used_bytes, hs.total_bytes, sched_active_count(), SCHED_MAX_TASKS, NULL);
+        ai_reflex_update(hs.used_bytes, hs.total_bytes, sched_active_count(), SCHED_MAX_TASKS, &rs);
+        g_watchdog_stats.cycles++;
+        g_watchdog_stats.canary_checks++;
+        if (!kheap_verify()) {
+            g_watchdog_stats.canary_failures++;
+        }
+        if (rs.pressure_q16 > g_watchdog_stats.peak_pressure_q16) {
+            g_watchdog_stats.peak_pressure_q16 = rs.pressure_q16;
+        }
+        g_watchdog_stats.last_level = rs.level;
         sched_yield();
     }
 }
