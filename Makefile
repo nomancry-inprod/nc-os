@@ -26,13 +26,19 @@ C_SRCS := \
 	kernel/serial.c \
 	kernel/vga.c \
 	kernel/console.c \
+	kernel/ipc.c \
 	arch/x86_64/idt.c \
 	arch/x86_64/pit.c \
 	arch/x86_64/kbd.c \
+	arch/x86_64/rtc.c \
+	drivers/pci.c \
+	drivers/virtio_blk.c \
+	mm/pmm.c \
 	mm/kheap.c \
 	sched/sched.c \
 	fs/ramfs.c \
 	ai/neuro_core.c \
+	ai/tiny_attn.c \
 	shell/shell.c \
 	kernel/selftest.c \
 	kernel/kernel_main.c
@@ -42,6 +48,7 @@ OBJS := $(patsubst %.S,$(BUILD)/%.o,$(ASM_SRCS)) \
 
 KERNEL_ELF := $(BUILD)/ncos.elf
 KERNEL_ISO := $(BUILD)/ncos.iso
+DISK_IMG   := $(BUILD)/disk.img
 
 HOST_TEST_BIN := $(BUILD)/host_tests
 HOST_CFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror \
@@ -49,7 +56,7 @@ HOST_CFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror \
                -fsanitize=address,undefined -fno-sanitize-recover=all \
                -fno-omit-frame-pointer -Iinclude -DNCOS_HOST_TEST=1
 
-.PHONY: all iso run run-iso test-host clean
+.PHONY: all iso run run-disk test-host clean
 
 all: $(KERNEL_ELF) $(KERNEL_ISO)
 
@@ -73,17 +80,27 @@ $(KERNEL_ISO): $(KERNEL_ELF)
 	printf 'serial --unit=0 --speed=115200\nterminal_input serial console\nterminal_output serial console\nset timeout=0\nset default=0\nmenuentry "NC-OS x86_64 AI Kernel" {\n    multiboot /boot/ncos.elf\n    boot\n}\n' > $(ISO_DIR)/boot/grub/grub.cfg
 	grub-mkrescue -o $@ $(ISO_DIR) 2>/dev/null
 
+$(DISK_IMG):
+	@mkdir -p $(BUILD)
+	dd if=/dev/zero of=$(DISK_IMG) bs=1M count=1 status=none
+
 run: $(KERNEL_ISO)
 	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+
+run-disk: $(KERNEL_ISO) $(DISK_IMG)
+	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -drive file=$(DISK_IMG),if=virtio,format=raw -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
 test-host:
 	@mkdir -p $(BUILD)
 	$(CC) $(HOST_CFLAGS) \
 		tests/host_tests.c \
 		kernel/kstring.c \
+		kernel/ipc.c \
+		mm/pmm.c \
 		mm/kheap.c \
 		fs/ramfs.c \
 		ai/neuro_core.c \
+		ai/tiny_attn.c \
 		-o $(HOST_TEST_BIN)
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

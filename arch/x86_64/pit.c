@@ -22,6 +22,7 @@ void pit_init(uint32_t hz) {
 
 void pit_on_tick(void) {
     g_pit_ticks++;
+    sched_on_pit_tick();
 }
 
 uint64_t pit_ticks(void) {

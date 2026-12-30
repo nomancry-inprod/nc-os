@@ -191,3 +191,21 @@ void khex_to_str(uint64_t val, char *buf, size_t buf_sz) {
     }
     buf[2 + len] = '\0';
 }
+
+uint32_t kcrc32(const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t crc = 0xFFFFFFFFU;
+    size_t i;
+    int bit;
+    if (!p) {
+        return 0U;
+    }
+    for (i = 0; i < len; i++) {
+        crc ^= (uint32_t)p[i];
+        for (bit = 0; bit < 8; bit++) {
+            uint32_t mask = (uint32_t)-(int32_t)(crc & 1U);
+            crc = (crc >> 1) ^ (0xEDB88320U & mask);
+        }
+    }
+    return ~crc;
+}

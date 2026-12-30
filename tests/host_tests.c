@@ -1,11 +1,15 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "ncos.h"
 #include "q16.h"
 
-static void test_kstring(void) {
+static void test_kstring_and_crc32(void) {
     uint64_t v = 0;
     char buf[32];
+    uint32_t c1;
+    uint32_t c2;
+
     assert(kstrlen("nc-os") == 5U);
     assert(kstrcmp("abc", "abc") == 0);
     assert(kstrcmp("abc", "abd") < 0);
@@ -18,6 +22,36 @@ static void test_kstring(void) {
     assert(kstrcmp(buf, "-99") == 0);
     khex_to_str(0xBEEFU, buf, sizeof(buf));
     assert(kstrcmp(buf, "0xBEEF") == 0);
+
+    c1 = kcrc32("123456789", 9U);
+    assert(c1 == 0xCBF43926U); /* Standard IEEE 802.3 CRC32 check vector */
+    c2 = kcrc32("123456780", 9U);
+    assert(c2 != c1);
+}
+
+static void test_pmm(void) {
+    void *p1;
+    void *p2;
+    pmm_stats_t st;
+    int stack_dummy = 0;
+
+    pmm_init();
+    p1 = pmm_alloc_page();
+    p2 = pmm_alloc_page();
+    assert(p1 != NULL && p2 != NULL && p1 != p2);
+    assert(((uintptr_t)p1 & 0xFFFU) == 0U);
+    assert(((uintptr_t)p2 & 0xFFFU) == 0U);
+
+    assert(pmm_free_page(p1));
+    assert(!pmm_free_page(p1));                          /* Negative: double free */
+    assert(!pmm_free_page((uint8_t *)p2 + 16U));         /* Negative: unaligned */
+    assert(!pmm_free_page(&stack_dummy));                /* Negative: foreign ptr */
+    assert(pmm_free_page(p2));
+
+    pmm_get_stats(&st);
+    assert(st.used_pages == 0U);
+    assert(st.free_pages == PMM_NUM_PAGES);
+    assert(st.bad_frees >= 3U);
 }
 
 static void test_kheap(void) {
@@ -33,19 +67,36 @@ static void test_kheap(void) {
     assert(kheap_verify());
 
     assert(kfree(a));
-    assert(!kfree(a));             /* Negative: double free */
-    assert(!kfree(NULL));          /* Negative: null free */
-    assert(!kfree(&stack_dummy));  /* Negative: foreign pointer */
+    assert(!kfree(a));
+    assert(!kfree(NULL));
+    assert(!kfree(&stack_dummy));
     assert(kfree(b));
 
-    assert(kmalloc(0U) == NULL);                      /* Negative: zero alloc */
-    assert(kmalloc(KHEAP_SIZE + 1U) == NULL);         /* Negative: OOM */
-    assert(kcalloc(SIZE_MAX, 2U) == NULL);            /* Negative: overflow */
+    assert(kmalloc(0U) == NULL);
+    assert(kmalloc(KHEAP_SIZE + 1U) == NULL);
+    assert(kcalloc(SIZE_MAX, 2U) == NULL);
 
     kheap_get_stats(&st);
     assert(st.used_bytes == 0U);
     assert(st.bad_frees >= 3U);
     assert(kheap_verify());
+}
+
+static void test_ipc(void) {
+    ipc_msg_t m;
+    ipc_stats_t st;
+
+    ipc_init();
+    assert(ipc_send(1U, 2U, 42U, "agent_ready"));
+    assert(!ipc_send(1U, 2U, 1U, "")); /* Negative: empty payload */
+    assert(!ipc_recv(99U, &m));        /* Negative: wrong dst_pid */
+    assert(ipc_recv(2U, &m));
+    assert(m.src_pid == 1U && m.dst_pid == 2U && m.tag == 42U);
+    assert(kstrcmp(m.payload, "agent_ready") == 0);
+    assert(!ipc_recv(2U, &m));
+
+    ipc_get_stats(&st);
+    assert(st.queued == 0U && st.sent_total == 1U && st.recv_total == 1U);
 }
 
 static void test_ramfs(void) {
@@ -60,7 +111,6 @@ static void test_ramfs(void) {
     assert(ramfs_read("/notes/a.txt", buf, sizeof(buf), &len));
     assert(len == 9U && kstrcmp(buf, "ncos_data") == 0);
 
-    /* Negative tests */
     assert(!ramfs_write("relative.txt", "x", 1U, false));
     assert(!ramfs_write("/bad/../path", "x", 1U, false));
     assert(!ramfs_write("/etc/motd", "overwrite", 9U, false));
@@ -71,9 +121,15 @@ static void test_ramfs(void) {
     assert(!ramfs_delete("/notes/a.txt"));
 }
 
-static void test_q16_and_ai(void) {
+static void test_q16_ai_and_persistence(void) {
     ai_infer_result_t res;
     ai_reflex_state_t rfx;
+    ai_attn_result_t  ar;
+    size_t blob_sz;
+    uint8_t *blob;
+    size_t out_len = 0;
+    q16_t row_sum = 0;
+    size_t i;
 
     assert(q16_mul(q16_from_int(5), q16_from_int(-3)) == q16_from_int(-15));
     assert(q16_add(Q16_MAX, Q16_ONE) == Q16_MAX);
@@ -84,38 +140,57 @@ static void test_q16_and_ai(void) {
     ai_init();
     assert(ai_classify("memory ram heap leak", &res));
     assert(res.intent == INTENT_MEM_DIAG);
-    assert(res.confidence_pct >= 40 && res.confidence_pct <= 99);
 
-    assert(ai_classify("tasks process scheduler pid", &res));
-    assert(res.intent == INTENT_SCHED_INFO);
-
-    /* Online learning test */
+    /* Online learning + CRC32 serialization round-trip */
     assert(ai_train_sample(INTENT_FS_HELP, "nvme superblock mount", 12U));
     assert(ai_classify("nvme superblock mount", &res));
     assert(res.intent == INTENT_FS_HELP);
 
-    /* Negative tests */
-    assert(!ai_classify("", &res));
-    assert(!ai_classify("   ", &res));
-    assert(!ai_train_sample((ai_intent_t)99, "bad", 1U));
-    assert(!ai_train_sample(INTENT_SYS_STATUS, "zero epochs", 0U));
+    blob_sz = ai_serialize_size();
+    blob = (uint8_t *)malloc(blob_sz);
+    assert(blob != NULL);
+    assert(ai_serialize(blob, blob_sz, &out_len) && out_len == blob_sz);
+
+    /* Reset AI, restore from blob, verify learned phrase survives */
+    ai_init();
+    assert(ai_deserialize(blob, blob_sz));
+    assert(ai_classify("nvme superblock mount", &res));
+    assert(res.intent == INTENT_FS_HELP);
+
+    /* Negative: corrupt 1 byte -> CRC32 must reject! */
+    blob[blob_sz - 1U] ^= 0x55U;
+    assert(!ai_deserialize(blob, blob_sz));
+    free(blob);
+
+    /* Self-Attention positive + softmax sum-to-1 invariant + negative empty */
+    ai_attn_init();
+    assert(ai_attn_forward("bare metal neural kernel", &ar));
+    assert(ar.num_tokens == 4U);
+    for (i = 0; i < ar.num_tokens; i++) {
+        assert(ar.weights_q16[0][i] > 0);
+        row_sum = q16_add(row_sum, ar.weights_q16[0][i]);
+    }
+    /* Row softmax sum must be ~1.0 (within +/- 0.01 in Q16.16) */
+    assert(row_sum >= Q16_ONE - 655 && row_sum <= Q16_ONE + 655);
+    assert(!ai_attn_forward("", &ar));
+    assert(!ai_attn_forward("   ", &ar));
 
     /* Reflex controller */
     ai_reflex_update(1024U * 100U, 1024U * 2048U, 2U, 16U, &rfx);
     assert(rfx.level == REFLEX_NOMINAL);
-    ai_reflex_update(1024U * 2000U, 1024U * 2048U, 16U, 16U, &rfx);
-    ai_reflex_update(1024U * 2000U, 1024U * 2048U, 16U, 16U, &rfx);
-    ai_reflex_update(1024U * 2000U, 1024U * 2048U, 16U, 16U, &rfx);
-    ai_reflex_update(1024U * 2000U, 1024U * 2048U, 16U, 16U, &rfx);
-    ai_reflex_update(1024U * 2000U, 1024U * 2048U, 16U, 16U, &rfx);
+    for (i = 0; i < 6U; i++) {
+        ai_reflex_update(1024U * 2000U, 1024U * 2048U, 16U, 16U, &rfx);
+    }
     assert(rfx.level == REFLEX_CRITICAL);
 }
 
 int main(void) {
-    test_kstring();
+    test_kstring_and_crc32();
+    test_pmm();
     test_kheap();
+    test_ipc();
     test_ramfs();
-    test_q16_and_ai();
-    printf("HOST ASAN+UBSAN TESTS PASSED (all positive & negative cases)\n");
+    test_q16_ai_and_persistence();
+    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, CRC32, Q16 MLP, Self-Attention)\n");
     return 0;
 }

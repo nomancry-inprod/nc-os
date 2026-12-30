@@ -5,22 +5,23 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.1.0"
+#define NCOS_VERSION "0.2.0"
 #define NCOS_ARCH    "x86_64"
 
-/* ---- Freestanding String & Memory Utils (kernel/kstring.c) ---- */
-size_t kstrlen(const char *s);
-int    kstrcmp(const char *a, const char *b);
-int    kstrncmp(const char *a, const char *b, size_t n);
-char  *kstrncpy(char *dst, const char *src, size_t n);
-void  *kmemset(void *dst, int val, size_t n);
-void  *kmemcpy(void *dst, const void *src, size_t n);
-int    kmemcmp(const void *a, const void *b, size_t n);
-char   ktolower(char c);
-bool   kparse_u64(const char *s, uint64_t *out);
-void   ku64_to_str(uint64_t val, char *buf, size_t buf_sz);
-void   ki64_to_str(int64_t val, char *buf, size_t buf_sz);
-void   khex_to_str(uint64_t val, char *buf, size_t buf_sz);
+/* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
+size_t   kstrlen(const char *s);
+int      kstrcmp(const char *a, const char *b);
+int      kstrncmp(const char *a, const char *b, size_t n);
+char    *kstrncpy(char *dst, const char *src, size_t n);
+void    *kmemset(void *dst, int val, size_t n);
+void    *kmemcpy(void *dst, const void *src, size_t n);
+int      kmemcmp(const void *a, const void *b, size_t n);
+char     ktolower(char c);
+bool     kparse_u64(const char *s, uint64_t *out);
+void     ku64_to_str(uint64_t val, char *buf, size_t buf_sz);
+void     ki64_to_str(int64_t val, char *buf, size_t buf_sz);
+void     khex_to_str(uint64_t val, char *buf, size_t buf_sz);
+uint32_t kcrc32(const void *data, size_t len);
 
 /* ---- Hardware I/O & Console ---- */
 #ifndef NCOS_HOST_TEST
@@ -44,7 +45,7 @@ void kprint_hex(uint64_t val);
 void kprint_q16(int32_t qval);
 char kgetc_blocking(void);
 
-/* ---- CPU Interrupts, Timer, Keyboard ---- */
+/* ---- CPU Interrupts, Timer, Keyboard, RTC ---- */
 typedef struct {
     uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
     uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
@@ -65,9 +66,58 @@ void kbd_on_irq(void);
 bool kbd_has_char(void);
 char kbd_getc_nonblock(void);
 
+typedef struct {
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+} rtc_time_t;
+
+void rtc_read(rtc_time_t *out);
+
 void arch_shutdown_qemu(uint32_t exit_code);
 void arch_reboot(void);
+
+/* ---- PCI & VirtIO-Blk Driver (drivers/pci.c, drivers/virtio_blk.c) ---- */
+typedef struct {
+    uint8_t  bus;
+    uint8_t  slot;
+    uint8_t  func;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint32_t bar0;
+} pci_device_t;
+
+uint32_t pci_cfg_read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
+void     pci_cfg_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t val);
+bool     pci_find_device(uint16_t vendor_id, uint16_t device_id, pci_device_t *out);
+
+bool     virtio_blk_init(void);
+bool     virtio_blk_ready(void);
+uint64_t virtio_blk_capacity_sectors(void);
+bool     virtio_blk_read_sector(uint64_t sector, uint8_t out_buf[512]);
+bool     virtio_blk_write_sector(uint64_t sector, const uint8_t in_buf[512]);
 #endif /* NCOS_HOST_TEST */
+
+/* ---- Physical Page Frame Allocator (mm/pmm.c) ---- */
+#define PMM_PAGE_SIZE  4096U
+#define PMM_NUM_PAGES  1024U /* 4 MiB managed physical page pool */
+
+typedef struct {
+    size_t total_pages;
+    size_t used_pages;
+    size_t free_pages;
+    size_t alloc_ops;
+    size_t free_ops;
+    size_t bad_frees;
+} pmm_stats_t;
+
+void     pmm_init(void);
+void    *pmm_alloc_page(void);
+bool     pmm_free_page(void *page_ptr);
+void     pmm_get_stats(pmm_stats_t *out);
 
 /* ---- Kernel Heap Allocator with Canaries (mm/kheap.c) ---- */
 #define KHEAP_SIZE (2U * 1024U * 1024U) /* 2 MiB kernel heap */
@@ -90,7 +140,7 @@ bool  kfree(void *ptr);
 bool  kheap_verify(void);
 void  kheap_get_stats(kheap_stats_t *out);
 
-/* ---- Cooperative x86_64 Kernel Task Scheduler (sched/sched.c) ---- */
+/* ---- Kernel Task & Preemptive-Tick Scheduler (sched/sched.c) ---- */
 #define SCHED_MAX_TASKS 16
 #define SCHED_NAME_MAX  24
 
@@ -98,6 +148,7 @@ typedef enum {
     TASK_UNUSED = 0,
     TASK_READY,
     TASK_RUNNING,
+    TASK_SLEEPING,
     TASK_ZOMBIE
 } task_state_t;
 
@@ -108,16 +159,44 @@ typedef struct {
     char         name[SCHED_NAME_MAX];
     task_state_t state;
     uint64_t     switches;
+    uint64_t     ticks_run;
     uint32_t     priority;
 } task_info_t;
 
-void   sched_init(void);
-int    sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t priority);
-bool   sched_kill(uint32_t pid);
-void   sched_yield(void);
-void   sched_task_exit(void);
-size_t sched_list(task_info_t *out, size_t max_items);
-size_t sched_active_count(void);
+void     sched_init(void);
+int      sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t priority);
+bool     sched_kill(uint32_t pid);
+void     sched_yield(void);
+void     sched_sleep_ms(uint64_t ms);
+void     sched_on_pit_tick(void);
+void     sched_task_exit(void);
+uint32_t sched_current_pid(void);
+uint64_t sched_preempt_count(void);
+size_t   sched_list(task_info_t *out, size_t max_items);
+size_t   sched_active_count(void);
+
+/* ---- Kernel IPC Mailbox Bus (kernel/ipc.c) ---- */
+#define IPC_QUEUE_CAP 32
+#define IPC_MSG_MAX   64
+
+typedef struct {
+    uint32_t src_pid;
+    uint32_t dst_pid;
+    uint32_t tag;
+    char     payload[IPC_MSG_MAX];
+} ipc_msg_t;
+
+typedef struct {
+    size_t   queued;
+    uint64_t sent_total;
+    uint64_t recv_total;
+    uint64_t dropped_total;
+} ipc_stats_t;
+
+void ipc_init(void);
+bool ipc_send(uint32_t src_pid, uint32_t dst_pid, uint32_t tag, const char *payload);
+bool ipc_recv(uint32_t dst_pid, ipc_msg_t *out);
+void ipc_get_stats(ipc_stats_t *out);
 
 /* ---- In-Memory Virtual Filesystem (fs/ramfs.c) ---- */
 #define RAMFS_MAX_FILES    32
@@ -137,7 +216,7 @@ bool   ramfs_delete(const char *path);
 bool   ramfs_stat(const char *path, ramfs_stat_t *out);
 size_t ramfs_list(ramfs_stat_t *out, size_t max_items);
 
-/* ---- Zero-Dependency Q16.16 Fixed-Point AI Core (ai/neuro_core.c) ---- */
+/* ---- Zero-Dependency Q16.16 AI Core + Persistence (ai/neuro_core.c) ---- */
 #define AI_FEAT_DIM     64
 #define AI_HIDDEN_DIM   16
 #define AI_NUM_INTENTS  6
@@ -166,7 +245,7 @@ typedef enum {
 
 typedef struct {
     ai_reflex_level_t level;
-    int32_t           pressure_q16;    /* Q16.16 smoothed pressure 0..1.0 */
+    int32_t           pressure_q16;
     int32_t           mem_ratio_q16;
     int32_t           task_ratio_q16;
     uint32_t          samples;
@@ -179,6 +258,25 @@ bool        ai_classify(const char *query, ai_infer_result_t *out);
 bool        ai_train_sample(ai_intent_t target, const char *phrase, uint32_t epochs);
 void        ai_reflex_update(size_t mem_used, size_t mem_total, size_t active_tasks, size_t max_tasks, ai_reflex_state_t *out);
 void        ai_get_stats(uint32_t *out_inferences, uint32_t *out_updates);
+size_t      ai_serialize_size(void);
+bool        ai_serialize(uint8_t *buf, size_t cap, size_t *out_len);
+bool        ai_deserialize(const uint8_t *buf, size_t len);
+
+/* ---- Bare-Metal Q16.16 Self-Attention Engine (ai/tiny_attn.c) ---- */
+#define ATTN_MAX_TOKENS 12
+#define ATTN_DIM        8
+#define ATTN_TOK_LEN    16
+
+typedef struct {
+    size_t  num_tokens;
+    char    tokens[ATTN_MAX_TOKENS][ATTN_TOK_LEN];
+    int32_t weights_q16[ATTN_MAX_TOKENS][ATTN_MAX_TOKENS]; /* Row-normalized softmax weights */
+    int32_t context_q16[ATTN_DIM];                         /* Mean-pooled attended vector */
+    size_t  top_focus_idx;
+} ai_attn_result_t;
+
+void ai_attn_init(void);
+bool ai_attn_forward(const char *sentence, ai_attn_result_t *out);
 
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST

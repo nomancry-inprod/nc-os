@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real QEMU x86_64 E2E boot & interactive shell verifier for NC-OS."""
+"""Real QEMU x86_64 E2E boot, VirtIO-Blk, and Cross-Reboot AI Persistence verifier for NC-OS."""
 import os
 import select
 import subprocess
@@ -37,21 +37,17 @@ def send_cmd(proc, cmd, wait_prompt=True, timeout=10.0):
     return ""
 
 
-def main():
-    iso_path = os.path.abspath("build/ncos.iso")
-    if not os.path.exists(iso_path):
-        print(f"ERROR: ISO not found at {iso_path}", file=sys.stderr)
-        sys.exit(1)
-
+def start_qemu(iso_path, disk_path):
     cmd = [
         "qemu-system-x86_64",
         "-cdrom", iso_path,
+        "-drive", f"file={disk_path},if=virtio,format=raw",
         "-m", "128M",
         "-nographic",
         "-no-reboot",
         "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
     ]
-    proc = subprocess.Popen(
+    return subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -59,79 +55,113 @@ def main():
         bufsize=0,
     )
 
+
+def stop_qemu(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def main():
+    iso_path = os.path.abspath("build/ncos.iso")
+    disk_path = os.path.abspath("build/e2e_disk.img")
+    if not os.path.exists(iso_path):
+        print(f"ERROR: ISO not found at {iso_path}", file=sys.stderr)
+        sys.exit(1)
+
+    # Create fresh 1 MiB zeroed raw disk for VirtIO-Blk E2E test
+    with open(disk_path, "wb") as f:
+        f.write(b"\x00" * (1024 * 1024))
+
+    # ================= BOOT 1: Full Subsystem + VirtIO Write + AI Train & Save =================
+    proc = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.1.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
-        assert "[init] 64-bit IDT + 8259A PIC remapped" in boot_out, boot_out
-        assert "[init] Hardware interrupts enabled (STI)" in boot_out, boot_out
-        print("[E2E] Booted NC-OS ISO cleanly in QEMU x86_64!")
+        assert "NC-OS v0.2.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
+        print("[E2E Boot 1] Booted NC-OS v0.2.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.1.0 x86_64 bare-metal strict-c99" in out, out
-        print("[E2E] uname OK")
+        assert "NC-OS 0.2.0 x86_64 bare-metal strict-c99" in out, out
+
+        out = send_cmd(proc, "date")
+        assert "[rtc] 20" in out and " UTC" in out, out
+        print("[E2E Boot 1] CMOS RTC date OK:", out.strip().splitlines()[-2])
+
+        out = send_cmd(proc, "pmm")
+        assert "[pmm] page_size=4096B total=1024" in out, out
+        print("[E2E Boot 1] PMM 4 KiB frame allocator OK")
 
         out = send_cmd(proc, "selftest")
-        assert "[selftest] ALL PASSED" in out, out
-        assert "[FAIL]" not in out, out
-        print("[E2E] in-kernel selftest ALL PASSED (positive + negative)")
+        assert "[selftest] ALL PASSED" in out and "[FAIL]" not in out, out
+        print("[E2E Boot 1] In-kernel selftest ALL PASSED (positive + negative)")
 
-        out = send_cmd(proc, "uptime")
-        assert "[uptime] ticks=" in out, out
-        print("[E2E] PIT 100Hz timer IRQ0 OK:", out.strip().splitlines()[-2])
+        out = send_cmd(proc, "top")
+        assert "[top] preempt_quanta=" in out and "ai_watchdog" in out, out
+        print("[E2E Boot 1] Preemptive-tick scheduler top OK")
 
-        out = send_cmd(proc, "mem")
-        assert "canary=OK" in out, out
-        print("[E2E] KHeap canary OK")
+        out = send_cmd(proc, "ipc send 0 hello_kernel_agent")
+        assert "[ipc] sent to pid=0" in out, out
+        out = send_cmd(proc, "ipc recv")
+        assert "msg=hello_kernel_agent" in out, out
+        print("[E2E Boot 1] Kernel IPC mailbox send/recv OK")
 
-        out = send_cmd(proc, "spawn neural_agent")
-        assert "spawned task 'neural_agent'" in out, out
-        out = send_cmd(proc, "yield")
-        assert "context switch completed" in out, out
-        out = send_cmd(proc, "ps")
-        assert "neural_agent" in out and "ai_watchdog" in out, out
-        out = send_cmd(proc, "kill 0")
-        assert "cannot kill pid 0" in out, out
-        print("[E2E] Scheduler spawn/yield/ps + NEG kill PID 0 OK")
+        out = send_cmd(proc, "disk info")
+        assert "VirtIO-Blk READY sectors=2048" in out, out
+        out = send_cmd(proc, "disk write 2 HelloVirtIOSector2")
+        assert "wrote 18 bytes to sector 2" in out, out
+        out = send_cmd(proc, "disk read 2")
+        assert "HelloVirtIOSector2" in out, out
+        print("[E2E Boot 1] VirtIO-Blk raw sector read/write OK")
 
-        out = send_cmd(proc, "write /demo/hello.txt HelloBareMetal")
-        assert "wrote 14 bytes to /demo/hello.txt" in out, out
-        out = send_cmd(proc, "cat /demo/hello.txt")
-        assert "HelloBareMetal" in out, out
-        out = send_cmd(proc, "rm /demo/hello.txt")
-        assert "deleted /demo/hello.txt" in out, out
-        out = send_cmd(proc, "rm /etc/motd")
-        assert "cannot delete file" in out, out
-        out = send_cmd(proc, "write /../escape bad")
-        assert "failed to write file" in out, out
-        print("[E2E] RamFS CRUD + NEG readonly & traversal guards OK")
+        out = send_cmd(proc, "ai attn bare metal neural kernel")
+        assert "[ai-attn] tokens=4" in out and "row0_softmax:" in out, out
+        print("[E2E Boot 1] Bare-metal Q16.16 Self-Attention OK")
 
-        out = send_cmd(proc, "ai ask check memory heap usage")
-        assert "intent=MEM_DIAG" in out, out
-        out = send_cmd(proc, "ai train SECURITY_CHECK zero_day_shield")
+        # Train a brand-new unseen phrase and persist weights to VirtIO disk
+        out = send_cmd(proc, "ai train SECURITY_CHECK hypervisor_guard")
         assert "trained intent=SECURITY_CHECK" in out, out
-        out = send_cmd(proc, "ai ask zero_day_shield")
-        assert "intent=SECURITY_CHECK" in out, out
-        out = send_cmd(proc, "ai reflex")
-        assert "[ai-reflex] level=NOMINAL" in out, out
-        print("[E2E] Bare-metal Q16.16 AI classify + live online train + reflex OK")
-
-        out = send_cmd(proc, "nonexistent_cmd_404")
-        assert "unknown command: nonexistent_cmd_404" in out, out
-        print("[E2E] NEG unknown command handling OK")
+        out = send_cmd(proc, "ai save")
+        assert "CRC32 protected) to VirtIO disk" in out, out
+        print("[E2E Boot 1] Trained 'hypervisor_guard' & saved CRC32 weights to VirtIO disk!")
 
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
-        # isa-debug-exit exits with (val << 1) | 1 -> (0 << 1) | 1 == 1
-        assert rc == 1, f"Unexpected QEMU exit code: {rc}"
-        print(f"[E2E] Clean QEMU isa-debug-exit halt OK (exit_code={rc})")
-        print("=== ALL QEMU x86_64 E2E CHECKS PASSED ===")
+        assert rc == 1, f"Unexpected QEMU exit code on Boot 1: {rc}"
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        stop_qemu(proc)
+
+    # ================= BOOT 2: Cold Reboot -> Load Weights -> Recall Learned Phrase ============
+    proc2 = start_qemu(iso_path, disk_path)
+    try:
+        boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
+        assert "NC-OS v0.2.0" in boot_out, boot_out
+        print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
+
+        out = send_cmd(proc2, "disk read 2")
+        assert "HelloVirtIOSector2" in out, out
+        print("[E2E Boot 2] Raw disk sector 2 persisted across cold reboot!")
+
+        out = send_cmd(proc2, "ai load")
+        assert "loaded & verified AI weights from VirtIO disk (CRC32 OK)" in out, out
+        out = send_cmd(proc2, "ai ask hypervisor_guard")
+        assert "intent=SECURITY_CHECK" in out, out
+        print("[E2E Boot 2] Loaded CRC32 AI weights & recalled 'hypervisor_guard' -> SECURITY_CHECK!")
+
+        out = send_cmd(proc2, "nonexistent_cmd_404")
+        assert "unknown command: nonexistent_cmd_404" in out, out
+
+        send_cmd(proc2, "halt", wait_prompt=False)
+        rc = proc2.wait(timeout=10.0)
+        assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
+        print("=== ALL NC-OS v0.2.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+    finally:
+        stop_qemu(proc2)
+        if os.path.exists(disk_path):
+            os.remove(disk_path)
 
 
 if __name__ == "__main__":

@@ -85,4 +85,35 @@ static inline q16_t q16_clamp(q16_t x, q16_t lo, q16_t hi) {
     return x;
 }
 
+/* Fixed-point exp(x) for x in [-8.0, 0.0] (used for numerically stable softmax).
+ * Uses 4-term Taylor series after range reduction via halving: exp(x) = (exp(x/8))^8.
+ */
+static inline q16_t q16_exp_neg(q16_t x) {
+    q16_t t;
+    q16_t t2;
+    q16_t t3;
+    q16_t y;
+    int i;
+
+    if (x >= 0) {
+        return Q16_ONE;
+    }
+    if (x <= q16_from_int(-8)) {
+        return 22; /* ~0.000335 */
+    }
+    t = x / 8;
+    t2 = q16_mul(t, t);
+    t3 = q16_mul(t2, t);
+    y = q16_add(Q16_ONE, t);
+    y = q16_add(y, t2 / 2);
+    y = q16_add(y, t3 / 6);
+    if (y < 0) {
+        y = 0;
+    }
+    for (i = 0; i < 3; i++) {
+        y = q16_mul(y, y);
+    }
+    return y;
+}
+
 #endif /* NCOS_Q16_H */

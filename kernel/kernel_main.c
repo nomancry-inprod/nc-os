@@ -38,19 +38,34 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     kbd_init();
     kputs("[init] PS/2 keyboard IRQ1 driver ready\n");
 
+    pmm_init();
+    kputs("[init] PMM 4 MiB (1024 x 4 KiB frames) ready\n");
+
     kheap_init();
     kputs("[init] KHeap 2 MiB allocator with magic canaries ready\n");
+
+    ipc_init();
+    kputs("[init] Kernel IPC mailbox bus ready\n");
 
     ramfs_init();
     kputs("[init] RamFS virtual filesystem mounted\n");
 
+    if (virtio_blk_init()) {
+        kputs("[init] VirtIO-Blk PCI disk ready (sectors=");
+        kprint_u64(virtio_blk_capacity_sectors());
+        kputs(")\n");
+    } else {
+        kputs("[init] VirtIO-Blk PCI disk not attached (RAM-only mode)\n");
+    }
+
     sched_init();
     if (sched_spawn("ai_watchdog", ai_watchdog_task, NULL, 8U) > 0) {
-        kputs("[init] Cooperative x86_64 scheduler + ai_watchdog task ready\n");
+        kputs("[init] Preemptive-tick x86_64 scheduler + ai_watchdog ready\n");
     }
 
     ai_init();
-    kputs("[init] NC-MLP-Q16 neural core & EWMA reflex engine ready\n");
+    ai_attn_init();
+    kputs("[init] NC-MLP-Q16 + Q16 Self-Attention + EWMA reflex engine ready\n");
 
     cpu_sti();
     kputs("[init] Hardware interrupts enabled (STI)\n\n");

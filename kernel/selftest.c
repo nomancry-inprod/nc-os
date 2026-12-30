@@ -21,9 +21,20 @@ static void selftest_dummy_task(void *arg) {
 bool kernel_run_selftest(void) {
     bool all_ok = true;
 
-    kputs("[selftest] running bare-metal kernel verification suite...\n");
+    kputs("[selftest] running NC-OS v0.2.0 bare-metal verification suite...\n");
 
-    /* 1. KHeap positive + negative tests */
+    /* 1. PMM 4 KiB page allocator + negative guards */
+    {
+        void *pg = pmm_alloc_page();
+        uint8_t stack_byte = 0;
+        all_ok &= check_case("pmm alloc 4KiB aligned page",
+                             pg != NULL && (((uintptr_t)pg & 0xFFFU) == 0U));
+        all_ok &= check_case("pmm free valid page", pmm_free_page(pg));
+        all_ok &= check_case("pmm NEG: reject double-free", !pmm_free_page(pg));
+        all_ok &= check_case("pmm NEG: reject foreign stack ptr", !pmm_free_page(&stack_byte));
+    }
+
+    /* 2. KHeap positive + negative tests */
     {
         void *p1 = kmalloc(128U);
         void *p2 = kcalloc(16U, 32U);
@@ -36,7 +47,7 @@ bool kernel_run_selftest(void) {
         all_ok &= check_case("kheap NEG: reject OOM alloc", kmalloc(KHEAP_SIZE + 64U) == NULL);
     }
 
-    /* 2. RamFS positive + negative tests */
+    /* 3. RamFS positive + negative tests */
     {
         char buf[64];
         size_t len = 0;
@@ -51,8 +62,19 @@ bool kernel_run_selftest(void) {
                              !ramfs_delete("/etc/motd"));
     }
 
-    /* 3. Q16.16 fixed-point math + saturation negative test */
+    /* 4. IPC Mailbox positive + negative tests */
     {
+        ipc_msg_t m;
+        all_ok &= check_case("ipc send/recv loopback",
+                             ipc_send(0U, 99U, 7U, "ping") &&
+                             ipc_recv(99U, &m) &&
+                             m.tag == 7U && kstrcmp(m.payload, "ping") == 0);
+        all_ok &= check_case("ipc NEG: reject empty payload", !ipc_send(0U, 99U, 1U, ""));
+    }
+
+    /* 5. Q16.16 fixed-point math + Self-Attention */
+    {
+        ai_attn_result_t ar;
         q16_t a = q16_from_int(3);
         q16_t b = q16_from_int(4);
         all_ok &= check_case("q16 mul 3*4 == 12", q16_mul(a, b) == q16_from_int(12));
@@ -60,9 +82,12 @@ bool kernel_run_selftest(void) {
                              q16_add(Q16_MAX, Q16_ONE) == Q16_MAX);
         all_ok &= check_case("q16 NEG: div-by-zero saturates safely",
                              q16_div(Q16_ONE, 0) == Q16_MAX);
+        all_ok &= check_case("ai_attn Q16 self-attention forward",
+                             ai_attn_forward("kernel memory neural core", &ar) && ar.num_tokens == 4U);
+        all_ok &= check_case("ai_attn NEG: reject empty sentence", !ai_attn_forward("", &ar));
     }
 
-    /* 4. AI Core classification + live online training + negative test */
+    /* 6. AI Core classification + live online training + negative test */
     {
         ai_infer_result_t r;
         bool ok_mem = ai_classify("check memory heap leak", &r) && r.intent == INTENT_MEM_DIAG;
@@ -75,7 +100,7 @@ bool kernel_run_selftest(void) {
         all_ok &= check_case("ai NEG: reject empty query", ok_neg);
     }
 
-    /* 5. Scheduler real context switch + negative kill PID 0 */
+    /* 7. Scheduler real context switch + negative kill PID 0 */
     {
         volatile uint32_t ran = 0U;
         int pid = sched_spawn("st_worker", selftest_dummy_task, (void *)&ran, 5U);

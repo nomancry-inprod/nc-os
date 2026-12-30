@@ -1,6 +1,7 @@
 #include "ncos.h"
 
-#define SHELL_LINE_MAX 256U
+#define SHELL_LINE_MAX    256U
+#define AI_DISK_START_SEC 8U
 
 static void agent_worker_entry(void *arg) {
     (void)arg;
@@ -34,25 +35,48 @@ static size_t next_token(const char *s, char *out, size_t out_cap) {
     return i;
 }
 
+static void print_2d(uint8_t v) {
+    if (v < 10U) {
+        kputc('0');
+    }
+    kprint_u64(v);
+}
+
 static void cmd_help(void) {
     kputs("NC-OS v" NCOS_VERSION " (" NCOS_ARCH ") Commands:\n");
     kputs("  help                       - Show this help\n");
-    kputs("  uname                      - Kernel version & architecture\n");
-    kputs("  uptime                     - PIT ticks & uptime in ms\n");
-    kputs("  mem                        - Kernel heap stats & canary verification\n");
-    kputs("  ps                         - List kernel & AI agent tasks\n");
-    kputs("  spawn <name>               - Spawn a background AI agent task\n");
-    kputs("  kill <pid>                 - Terminate a task by PID\n");
-    kputs("  yield                      - Trigger cooperative context switch\n");
-    kputs("  ls                         - List files in RamFS\n");
-    kputs("  cat <path>                 - Read a file from RamFS\n");
-    kputs("  write <path> <text>        - Write/create a file in RamFS\n");
-    kputs("  rm <path>                  - Delete a writable file from RamFS\n");
-    kputs("  ai ask <query>             - Run Q16.16 neural intent classifier + kernel action\n");
-    kputs("  ai train <intent> <phrase> - Live online training of the kernel neural core\n");
-    kputs("  ai reflex                  - Show deterministic EWMA reflex telemetry\n");
-    kputs("  selftest                   - Run in-kernel positive & negative self-tests\n");
-    kputs("  reboot | halt              - Reboot or cleanly halt QEMU\n");
+    kputs("  uname | uptime | date      - Version, PIT ticks, CMOS RTC UTC clock\n");
+    kputs("  mem | pmm                  - KHeap canaries & 4 KiB PMM page stats\n");
+    kputs("  ps | top                   - List tasks, CPU ticks & preempt quanta\n");
+    kputs("  spawn <name> | kill <pid>  - Spawn/terminate background AI agent tasks\n");
+    kputs("  yield                      - Trigger context switch\n");
+    kputs("  ipc <send|recv|stats>      - Kernel IPC mailbox bus\n");
+    kputs("  ls | cat | write | rm      - In-memory RamFS operations\n");
+    kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
+    kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
+    kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
+    kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
+    kputs("  ai attn <sentence>         - Run Q16.16 Self-Attention over tokens\n");
+    kputs("  ai reflex                  - Deterministic EWMA reflex telemetry\n");
+    kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
+}
+
+static void cmd_date(void) {
+    rtc_time_t t;
+    rtc_read(&t);
+    kputs("[rtc] ");
+    kprint_u64(t.year);
+    kputc('-');
+    print_2d(t.month);
+    kputc('-');
+    print_2d(t.day);
+    kputc(' ');
+    print_2d(t.hour);
+    kputc(':');
+    print_2d(t.minute);
+    kputc(':');
+    print_2d(t.second);
+    kputs(" UTC\n");
 }
 
 static void cmd_mem(void) {
@@ -75,25 +99,54 @@ static void cmd_mem(void) {
     kputs(ok ? "OK\n" : "CORRUPT\n");
 }
 
-static void cmd_ps(void) {
+static void cmd_pmm(void) {
+    pmm_stats_t ps;
+    pmm_get_stats(&ps);
+    kputs("[pmm] page_size=4096B total=");
+    kprint_u64(ps.total_pages);
+    kputs(" used=");
+    kprint_u64(ps.used_pages);
+    kputs(" free=");
+    kprint_u64(ps.free_pages);
+    kputs(" bad_frees=");
+    kprint_u64(ps.bad_frees);
+    kputs("\n");
+}
+
+static void cmd_ps(bool show_ticks) {
     task_info_t list[SCHED_MAX_TASKS];
     size_t n = sched_list(list, SCHED_MAX_TASKS);
     size_t i;
-    kputs("PID  STATE    PRIO  SWITCHES  NAME\n");
+    if (show_ticks) {
+        kputs("[top] preempt_quanta=");
+        kprint_u64(sched_preempt_count());
+        kputs(" pit_ticks=");
+        kprint_u64(pit_ticks());
+        kputs("\n");
+        kputs("PID  STATE     PRIO  TICKS  SWITCHES  NAME\n");
+    } else {
+        kputs("PID  STATE     PRIO  SWITCHES  NAME\n");
+    }
     for (i = 0; i < n; i++) {
         kprint_u64(list[i].pid);
         kputs("    ");
         if (list[i].state == TASK_RUNNING) {
-            kputs("RUNNING  ");
+            kputs("RUNNING   ");
         } else if (list[i].state == TASK_READY) {
-            kputs("READY    ");
+            kputs("READY     ");
+        } else if (list[i].state == TASK_SLEEPING) {
+            kputs("SLEEPING  ");
         } else if (list[i].state == TASK_ZOMBIE) {
-            kputs("ZOMBIE   ");
+            kputs("ZOMBIE    ");
         } else {
-            kputs("UNUSED   ");
+            kputs("UNUSED    ");
         }
         kprint_u64(list[i].priority);
         kputs("     ");
+        if (show_ticks) {
+            kprint_u64(list[i].ticks_run);
+            kputs("      ");
+        }
         kprint_u64(list[i].switches);
         kputs("         ");
         kputs(list[i].name);
@@ -112,6 +165,219 @@ static void cmd_ls(void) {
         kprint_u64(items[i].size);
         kputs(" bytes)\n");
     }
+}
+
+static void cmd_ipc(const char *args) {
+    char sub[16];
+    size_t slen = next_token(args, sub, sizeof(sub));
+    const char *rest = skip_spaces(args + slen);
+
+    if (kstrcmp(sub, "send") == 0) {
+        char pid_tok[16];
+        size_t plen = next_token(rest, pid_tok, sizeof(pid_tok));
+        const char *msg = skip_spaces(rest + plen);
+        uint64_t dst = 0;
+        if (!kparse_u64(pid_tok, &dst) || *msg == '\0') {
+            kputs("[error] usage: ipc send <pid> <message>\n");
+            return;
+        }
+        if (ipc_send(sched_current_pid(), (uint32_t)dst, 1U, msg)) {
+            kputs("[ipc] sent to pid=");
+            kprint_u64(dst);
+            kputs("\n");
+        } else {
+            kputs("[error] ipc queue full or empty payload\n");
+        }
+    } else if (kstrcmp(sub, "recv") == 0) {
+        ipc_msg_t m;
+        if (ipc_recv(sched_current_pid(), &m)) {
+            kputs("[ipc] from=");
+            kprint_u64(m.src_pid);
+            kputs(" tag=");
+            kprint_u64(m.tag);
+            kputs(" msg=");
+            kputs(m.payload);
+            kputs("\n");
+        } else {
+            kputs("[ipc] mailbox empty\n");
+        }
+    } else if (kstrcmp(sub, "stats") == 0) {
+        ipc_stats_t st;
+        ipc_get_stats(&st);
+        kputs("[ipc] queued=");
+        kprint_u64(st.queued);
+        kputs(" sent=");
+        kprint_u64(st.sent_total);
+        kputs(" recv=");
+        kprint_u64(st.recv_total);
+        kputs(" dropped=");
+        kprint_u64(st.dropped_total);
+        kputs("\n");
+    } else {
+        kputs("[error] usage: ipc <send|recv|stats>\n");
+    }
+}
+
+static void cmd_disk(const char *args) {
+    char sub[16];
+    size_t slen = next_token(args, sub, sizeof(sub));
+    const char *rest = skip_spaces(args + slen);
+
+    if (kstrcmp(sub, "info") == 0) {
+        if (!virtio_blk_ready()) {
+            kputs("[disk] no VirtIO-Blk device attached\n");
+            return;
+        }
+        kputs("[disk] VirtIO-Blk READY sectors=");
+        kprint_u64(virtio_blk_capacity_sectors());
+        kputs(" bytes=");
+        kprint_u64(virtio_blk_capacity_sectors() * 512U);
+        kputs("\n");
+    } else if (kstrcmp(sub, "read") == 0) {
+        char sec_tok[24];
+        uint64_t sec = 0;
+        uint8_t buf[512];
+        size_t i;
+        next_token(rest, sec_tok, sizeof(sec_tok));
+        if (!kparse_u64(sec_tok, &sec)) {
+            kputs("[error] usage: disk read <sector>\n");
+            return;
+        }
+        if (!virtio_blk_read_sector(sec, buf)) {
+            kputs("[error] disk read failed\n");
+            return;
+        }
+        kputs("[disk] sector ");
+        kprint_u64(sec);
+        kputs(": ");
+        for (i = 0; i < 64U && buf[i] != 0U; i++) {
+            char c = (char)buf[i];
+            if ((unsigned char)c >= 0x20U && (unsigned char)c < 0x7FU) {
+                kputc(c);
+            }
+        }
+        kputs("\n");
+    } else if (kstrcmp(sub, "write") == 0) {
+        char sec_tok[24];
+        size_t tlen = next_token(rest, sec_tok, sizeof(sec_tok));
+        const char *text = skip_spaces(rest + tlen);
+        uint64_t sec = 0;
+        uint8_t buf[512];
+        size_t len;
+        if (!kparse_u64(sec_tok, &sec) || *text == '\0') {
+            kputs("[error] usage: disk write <sector> <text>\n");
+            return;
+        }
+        kmemset(buf, 0, sizeof(buf));
+        len = kstrlen(text);
+        if (len > 511U) {
+            len = 511U;
+        }
+        kmemcpy(buf, text, len);
+        if (!virtio_blk_write_sector(sec, buf)) {
+            kputs("[error] disk write failed\n");
+            return;
+        }
+        kputs("[disk] wrote ");
+        kprint_u64(len);
+        kputs(" bytes to sector ");
+        kprint_u64(sec);
+        kputs("\n");
+    } else {
+        kputs("[error] usage: disk <info|read|write>\n");
+    }
+}
+
+static void cmd_ai_save(void) {
+    size_t need = ai_serialize_size();
+    size_t nsec = (need + 511U) / 512U;
+    uint8_t *buf;
+    size_t out_len = 0;
+    size_t i;
+
+    if (!virtio_blk_ready()) {
+        kputs("[error] no VirtIO-Blk disk attached for ai save\n");
+        return;
+    }
+    buf = (uint8_t *)kcalloc(nsec, 512U);
+    if (!buf) {
+        kputs("[error] OOM allocating persistence buffer\n");
+        return;
+    }
+    if (!ai_serialize(buf, nsec * 512U, &out_len)) {
+        kfree(buf);
+        kputs("[error] ai_serialize failed\n");
+        return;
+    }
+    for (i = 0; i < nsec; i++) {
+        if (!virtio_blk_write_sector(AI_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+            kfree(buf);
+            kputs("[error] VirtIO write failed during ai save\n");
+            return;
+        }
+    }
+    kfree(buf);
+    kputs("[ai-core] saved ");
+    kprint_u64(out_len);
+    kputs(" bytes (");
+    kprint_u64(nsec);
+    kputs(" sectors, CRC32 protected) to VirtIO disk\n");
+}
+
+static void cmd_ai_load(void) {
+    size_t need = ai_serialize_size();
+    size_t nsec = (need + 511U) / 512U;
+    uint8_t *buf;
+    size_t i;
+
+    if (!virtio_blk_ready()) {
+        kputs("[error] no VirtIO-Blk disk attached for ai load\n");
+        return;
+    }
+    buf = (uint8_t *)kcalloc(nsec, 512U);
+    if (!buf) {
+        kputs("[error] OOM allocating persistence buffer\n");
+        return;
+    }
+    for (i = 0; i < nsec; i++) {
+        if (!virtio_blk_read_sector(AI_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+            kfree(buf);
+            kputs("[error] VirtIO read failed during ai load\n");
+            return;
+        }
+    }
+    if (!ai_deserialize(buf, nsec * 512U)) {
+        kfree(buf);
+        kputs("[error] invalid or corrupt AI weight blob (magic/CRC32 mismatch)\n");
+        return;
+    }
+    kfree(buf);
+    kputs("[ai-core] loaded & verified AI weights from VirtIO disk (CRC32 OK)\n");
+}
+
+static void cmd_ai_attn(const char *sentence) {
+    ai_attn_result_t r;
+    size_t i;
+    if (!sentence || *sentence == '\0') {
+        kputs("[error] usage: ai attn <sentence>\n");
+        return;
+    }
+    if (!ai_attn_forward(sentence, &r)) {
+        kputs("[error] ai_attn_forward failed\n");
+        return;
+    }
+    kputs("[ai-attn] tokens=");
+    kprint_u64(r.num_tokens);
+    kputs(" top_focus='");
+    kputs(r.tokens[r.top_focus_idx]);
+    kputs("'\n  row0_softmax: ");
+    for (i = 0; i < r.num_tokens; i++) {
+        kputs(r.tokens[i]);
+        kputc('=');
+        kprint_q16(r.weights_q16[0][i]);
+        kputc(' ');
+    }
+    kputs("\n");
 }
 
 static void cmd_ai_reflex(void) {
@@ -182,10 +448,10 @@ static void cmd_ai_ask(const char *query) {
             cmd_ls();
             break;
         case INTENT_SCHED_INFO:
-            cmd_ps();
+            cmd_ps(true);
             break;
         case INTENT_AI_EXPLAIN:
-            kputs("[ai-action] NC-MLP-Q16 runs 64->16(ReLU)->6 in pure Q16.16 integer math (no FPU/SSE) with live backprop via 'ai train'.\n");
+            kputs("[ai-action] NC-MLP-Q16 (64->16->6 + residual) & Q16 Self-Attention run in pure integer math with VirtIO CRC32 persistence.\n");
             break;
         case INTENT_SECURITY_CHECK:
             kputs("[ai-action] Kernel Integrity: kheap_canary=");
@@ -218,13 +484,23 @@ static void execute_line(const char *line) {
         kputs(" uptime_ms=");
         kprint_u64(pit_uptime_ms());
         kputs("\n");
+    } else if (kstrcmp(cmd, "date") == 0) {
+        cmd_date();
     } else if (kstrcmp(cmd, "mem") == 0) {
         cmd_mem();
+    } else if (kstrcmp(cmd, "pmm") == 0) {
+        cmd_pmm();
     } else if (kstrcmp(cmd, "ps") == 0) {
-        cmd_ps();
+        cmd_ps(false);
+    } else if (kstrcmp(cmd, "top") == 0) {
+        cmd_ps(true);
     } else if (kstrcmp(cmd, "yield") == 0) {
         sched_yield();
         kputs("[sched] context switch completed\n");
+    } else if (kstrcmp(cmd, "ipc") == 0) {
+        cmd_ipc(p);
+    } else if (kstrcmp(cmd, "disk") == 0) {
+        cmd_disk(p);
     } else if (kstrcmp(cmd, "spawn") == 0) {
         char name[SCHED_NAME_MAX];
         if (*p == '\0') {
@@ -315,6 +591,12 @@ static void execute_line(const char *line) {
             cmd_ai_ask(rest);
         } else if (kstrcmp(sub, "reflex") == 0) {
             cmd_ai_reflex();
+        } else if (kstrcmp(sub, "save") == 0) {
+            cmd_ai_save();
+        } else if (kstrcmp(sub, "load") == 0) {
+            cmd_ai_load();
+        } else if (kstrcmp(sub, "attn") == 0) {
+            cmd_ai_attn(rest);
         } else if (kstrcmp(sub, "train") == 0) {
             char iname[32];
             size_t ilen = next_token(rest, iname, sizeof(iname));
@@ -332,7 +614,7 @@ static void execute_line(const char *line) {
                 kputs("[error] training failed\n");
             }
         } else {
-            kputs("[error] usage: ai <ask|train|reflex> ...\n");
+            kputs("[error] usage: ai <ask|train|save|load|attn|reflex> ...\n");
         }
     } else if (kstrcmp(cmd, "selftest") == 0) {
         bool ok = kernel_run_selftest();

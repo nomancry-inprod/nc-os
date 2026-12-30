@@ -376,3 +376,81 @@ void ai_get_stats(uint32_t *out_inferences, uint32_t *out_updates) {
         *out_updates = g_updates;
     }
 }
+
+#define AI_BLOB_MAGIC   0x4E434149U /* "NCAI" */
+#define AI_BLOB_VERSION 2U
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t payload_bytes;
+    uint32_t crc32;
+} ai_blob_hdr_t;
+
+typedef struct {
+    q16_t    w1[AI_HIDDEN_DIM][AI_FEAT_DIM];
+    q16_t    b1[AI_HIDDEN_DIM];
+    q16_t    w2[AI_NUM_INTENTS][AI_HIDDEN_DIM];
+    q16_t    b2[AI_NUM_INTENTS];
+    q16_t    wlin[AI_NUM_INTENTS][AI_FEAT_DIM];
+    uint32_t updates;
+} ai_weights_payload_t;
+
+size_t ai_serialize_size(void) {
+    return sizeof(ai_blob_hdr_t) + sizeof(ai_weights_payload_t);
+}
+
+bool ai_serialize(uint8_t *buf, size_t cap, size_t *out_len) {
+    ai_blob_hdr_t hdr;
+    ai_weights_payload_t payload;
+    size_t total = ai_serialize_size();
+
+    if (!buf || cap < total) {
+        return false;
+    }
+    kmemcpy(payload.w1, g_w1, sizeof(g_w1));
+    kmemcpy(payload.b1, g_b1, sizeof(g_b1));
+    kmemcpy(payload.w2, g_w2, sizeof(g_w2));
+    kmemcpy(payload.b2, g_b2, sizeof(g_b2));
+    kmemcpy(payload.wlin, g_wlin, sizeof(g_wlin));
+    payload.updates = g_updates;
+
+    hdr.magic         = AI_BLOB_MAGIC;
+    hdr.version       = AI_BLOB_VERSION;
+    hdr.payload_bytes = (uint32_t)sizeof(ai_weights_payload_t);
+    hdr.crc32         = kcrc32(&payload, sizeof(payload));
+
+    kmemcpy(buf, &hdr, sizeof(hdr));
+    kmemcpy(buf + sizeof(hdr), &payload, sizeof(payload));
+    if (out_len) {
+        *out_len = total;
+    }
+    return true;
+}
+
+bool ai_deserialize(const uint8_t *buf, size_t len) {
+    ai_blob_hdr_t hdr;
+    ai_weights_payload_t payload;
+    size_t total = ai_serialize_size();
+
+    if (!buf || len < total) {
+        return false;
+    }
+    kmemcpy(&hdr, buf, sizeof(hdr));
+    if (hdr.magic != AI_BLOB_MAGIC || hdr.version != AI_BLOB_VERSION ||
+        hdr.payload_bytes != (uint32_t)sizeof(ai_weights_payload_t)) {
+        return false;
+    }
+    kmemcpy(&payload, buf + sizeof(hdr), sizeof(payload));
+    if (kcrc32(&payload, sizeof(payload)) != hdr.crc32) {
+        return false;
+    }
+
+    kmemcpy(g_w1, payload.w1, sizeof(g_w1));
+    kmemcpy(g_b1, payload.b1, sizeof(g_b1));
+    kmemcpy(g_w2, payload.w2, sizeof(g_w2));
+    kmemcpy(g_b2, payload.b2, sizeof(g_b2));
+    kmemcpy(g_wlin, payload.wlin, sizeof(g_wlin));
+    g_updates = payload.updates;
+    return true;
+}
