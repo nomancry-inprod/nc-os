@@ -369,7 +369,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.8.0", 17U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.9.0", 17U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -386,10 +386,48 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.8.0", 12U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.9.0", 12U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
+
+        /* RFC 793 TCP build/parse + HTTP/1.0 JSON API tests (positive + negative) */
+        {
+            uint8_t tbuf[256];
+            net_tcp_packet_t tpkt;
+            char hresp[640];
+            size_t tlen;
+
+            tlen = net_build_tcp(tbuf, sizeof(tbuf), mac_b, mac_a, ip_b, ip_a,
+                                 49152U, NET_HTTP_PORT, 1000U, 0U, TCP_FLAG_SYN, NULL, 0U);
+            assert(tlen == 54U);
+            assert(net_parse_tcp(tbuf, tlen, ip_a, NET_HTTP_PORT, &tpkt));
+            assert(tpkt.src_port == 49152U && tpkt.seq == 1000U && tpkt.flags == TCP_FLAG_SYN);
+
+            tlen = net_build_tcp(tbuf, sizeof(tbuf), mac_b, mac_a, ip_b, ip_a,
+                                 49152U, NET_HTTP_PORT, 1001U, 2001U,
+                                 (uint8_t)(TCP_FLAG_PSH | TCP_FLAG_ACK),
+                                 (const uint8_t *)"GET /status HTTP/1.0\r\n\r\n", 24U);
+            assert(tlen == 78U);
+            assert(net_parse_tcp(tbuf, tlen, ip_a, NET_HTTP_PORT, &tpkt));
+            assert(tpkt.payload_len == 24U);
+            assert(!net_parse_tcp(tbuf, tlen, ip_a, 8081U, &tpkt));  /* Negative: wrong port */
+            assert(!net_parse_tcp(tbuf, tlen, ip_b, NET_HTTP_PORT, &tpkt)); /* Negative: wrong IP */
+            assert(!net_parse_tcp(tbuf, 40U, ip_a, NET_HTTP_PORT, &tpkt));  /* Negative: truncated */
+
+            assert(net_http_handle_request("GET /status HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(kstrncmp(hresp, "HTTP/1.0 200 OK", 15U) == 0);
+            assert(net_http_handle_request("GET /ask?q=check+memory+heap HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(kstrncmp(hresp, "HTTP/1.0 200 OK", 15U) == 0);
+            assert(net_http_handle_request("GET /recall?q=udp+rpc+test HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(kstrncmp(hresp, "HTTP/1.0 200 OK", 15U) == 0);
+            assert(net_http_handle_request("GET /xform?q=bare+metal+kernel HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(kstrncmp(hresp, "HTTP/1.0 200 OK", 15U) == 0);
+            assert(net_http_handle_request("GET /nope HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(kstrncmp(hresp, "HTTP/1.0 404 Not Found", 22U) == 0);
+            assert(net_http_handle_request("POST /status HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(kstrncmp(hresp, "HTTP/1.0 405 Method", 19U) == 0);
+        }
     }
 }
 

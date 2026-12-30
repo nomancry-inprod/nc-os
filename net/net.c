@@ -411,6 +411,7 @@ size_t net_rpc_handle_command(const char *req, char *resp, size_t resp_cap) {
     if (kstrncmp(p, "REMEMBER ", 9U) == 0) {
         const char *fact = rpc_skip_ws(p + 9U);
         if (ai_mem_remember(fact)) {
+
 #ifndef NCOS_HOST_TEST
             (void)ai_mem_persist_disk();
 #endif
@@ -473,25 +474,355 @@ size_t net_rpc_handle_command(const char *req, char *resp, size_t resp_cap) {
     return append_str(resp, resp_cap, 0U, "ERR unknown command (use PING|ASK|RECALL|REMEMBER|ATTN|XFORM|STATUS)\n");
 }
 
+
+static uint32_t read_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) |
+           ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  |
+           (uint32_t)p[3];
+}
+
+static void write_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFFU);
+    p[1] = (uint8_t)((v >> 16) & 0xFFU);
+    p[2] = (uint8_t)((v >> 8)  & 0xFFU);
+    p[3] = (uint8_t)(v & 0xFFU);
+}
+
+static uint16_t tcp_checksum16(const uint8_t src_ip[4], const uint8_t dst_ip[4],
+                               const uint8_t *tcp_seg, size_t tcp_len) {
+    uint32_t sum = 0U;
+    size_t i = 0U;
+
+    sum += ((uint32_t)src_ip[0] << 8) | (uint32_t)src_ip[1];
+    sum += ((uint32_t)src_ip[2] << 8) | (uint32_t)src_ip[3];
+    sum += ((uint32_t)dst_ip[0] << 8) | (uint32_t)dst_ip[1];
+    sum += ((uint32_t)dst_ip[2] << 8) | (uint32_t)dst_ip[3];
+    sum += 6U; /* Protocol TCP */
+    sum += (uint32_t)(tcp_len & 0xFFFFU);
+
+    while (i + 1U < tcp_len) {
+        sum += ((uint32_t)tcp_seg[i] << 8) | (uint32_t)tcp_seg[i + 1U];
+        i += 2U;
+    }
+    if (i < tcp_len) {
+        sum += (uint32_t)tcp_seg[i] << 8;
+    }
+    while ((sum >> 16) != 0U) {
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    }
+    return (uint16_t)(~sum & 0xFFFFU);
+}
+
+size_t net_build_tcp(uint8_t *out, size_t cap,
+                     const uint8_t src_mac[6], const uint8_t dst_mac[6],
+                     const uint8_t src_ip[4], const uint8_t dst_ip[4],
+                     uint16_t src_port, uint16_t dst_port,
+                     uint32_t seq, uint32_t ack, uint8_t flags,
+                     const uint8_t *payload, size_t payload_len) {
+    static uint16_t g_tcp_ip_id = 100U;
+    size_t tcp_len = 20U + payload_len;
+    size_t ip_len  = 20U + tcp_len;
+    size_t total   = 14U + ip_len;
+    uint16_t ip_csum;
+    uint16_t t_csum;
+    uint16_t id_val;
+
+    if (!out || cap < total || !src_mac || !dst_mac || !src_ip || !dst_ip) {
+        return 0U;
+    }
+    if (payload_len > 0U && !payload) {
+        return 0U;
+    }
+    if (payload_len > 1400U) {
+        return 0U;
+    }
+
+    kmemset(out, 0, total);
+    kmemcpy(out + 0, dst_mac, 6U);
+    kmemcpy(out + 6, src_mac, 6U);
+    out[12] = 0x08U; out[13] = 0x00U;
+
+    id_val = g_tcp_ip_id++;
+    out[14] = 0x45U;
+    out[15] = 0x00U;
+    out[16] = (uint8_t)((ip_len >> 8) & 0xFFU);
+    out[17] = (uint8_t)(ip_len & 0xFFU);
+    out[18] = (uint8_t)((id_val >> 8) & 0xFFU);
+    out[19] = (uint8_t)(id_val & 0xFFU);
+    out[20] = 0x40U; out[21] = 0x00U; /* DF */
+    out[22] = 64U;
+    out[23] = 6U; /* Protocol TCP */
+    kmemcpy(out + 26, src_ip, 4U);
+    kmemcpy(out + 30, dst_ip, 4U);
+    ip_csum = net_checksum16(out + 14, 20U);
+    out[24] = (uint8_t)((ip_csum >> 8) & 0xFFU);
+    out[25] = (uint8_t)(ip_csum & 0xFFU);
+
+    /* TCP header (20 bytes, data offset = 5) */
+    out[34] = (uint8_t)((src_port >> 8) & 0xFFU);
+    out[35] = (uint8_t)(src_port & 0xFFU);
+    out[36] = (uint8_t)((dst_port >> 8) & 0xFFU);
+    out[37] = (uint8_t)(dst_port & 0xFFU);
+    write_be32(out + 38, seq);
+    write_be32(out + 42, ack);
+    out[46] = 0x50U; /* Data offset = 5 (20 bytes) */
+    out[47] = flags;
+    out[48] = 0x10U; out[49] = 0x00U; /* Window = 4096 */
+    out[50] = 0U;    out[51] = 0U;    /* Checksum placeholder */
+    out[52] = 0U;    out[53] = 0U;    /* Urgent pointer */
+
+    if (payload_len > 0U) {
+        kmemcpy(out + 54, payload, payload_len);
+    }
+    t_csum = tcp_checksum16(src_ip, dst_ip, out + 34, tcp_len);
+    out[50] = (uint8_t)((t_csum >> 8) & 0xFFU);
+    out[51] = (uint8_t)(t_csum & 0xFFU);
+    return total;
+}
+
+bool net_parse_tcp(const uint8_t *frame, size_t len,
+                   const uint8_t expected_dst_ip[4],
+                   uint16_t expected_dst_port,
+                   net_tcp_packet_t *out) {
+    size_t ihl;
+    size_t ip_total;
+    size_t tcp_off;
+    size_t tcp_hdr_len;
+    size_t pay_off;
+    size_t pay_len;
+    uint16_t dst_port;
+
+    if (!frame || !expected_dst_ip || !out || len < 54U) {
+        return false;
+    }
+    if (frame[12] != 0x08U || frame[13] != 0x00U) {
+        return false;
+    }
+    if ((frame[14] >> 4) != 4U || frame[23] != 6U) {
+        return false; /* Not IPv4 TCP */
+    }
+    ihl = (size_t)(frame[14] & 0x0FU) * 4U;
+    ip_total = (size_t)read_be16(frame + 16);
+    if (ihl < 20U || ip_total < ihl + 20U || 14U + ip_total > len) {
+        return false;
+    }
+    if (kmemcmp(frame + 30, expected_dst_ip, 4U) != 0) {
+        return false;
+    }
+    tcp_off = 14U + ihl;
+    dst_port = read_be16(frame + tcp_off + 2U);
+    if (dst_port != expected_dst_port) {
+        return false;
+    }
+    tcp_hdr_len = (size_t)(frame[tcp_off + 12U] >> 4) * 4U;
+    if (tcp_hdr_len < 20U || ihl + tcp_hdr_len > ip_total) {
+        return false;
+    }
+    pay_off = tcp_off + tcp_hdr_len;
+    pay_len = (14U + ip_total) - pay_off;
+    if (pay_len >= NET_TCP_PAYLOAD_MAX) {
+        pay_len = NET_TCP_PAYLOAD_MAX - 1U;
+    }
+
+    kmemset(out, 0, sizeof(*out));
+    kmemcpy(out->src_mac, frame + 6, 6U);
+    kmemcpy(out->src_ip, frame + 26, 4U);
+    out->src_port    = read_be16(frame + tcp_off + 0U);
+    out->dst_port    = dst_port;
+    out->seq         = read_be32(frame + tcp_off + 4U);
+    out->ack         = read_be32(frame + tcp_off + 8U);
+    out->flags       = frame[tcp_off + 13U];
+    out->payload_len = pay_len;
+    if (pay_len > 0U) {
+        kmemcpy(out->payload, frame + pay_off, pay_len);
+    }
+    out->payload[pay_len] = '\0';
+    return true;
+}
+
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static void url_decode(const char *src, char *dst, size_t cap) {
+    size_t pos = 0U;
+    if (!src || !dst || cap == 0U) {
+        return;
+    }
+    while (*src != '\0' && pos + 1U < cap) {
+        if (*src == '+') {
+            dst[pos++] = ' ';
+            src++;
+        } else if (*src == '%' && src[1] != '\0' && src[2] != '\0') {
+            int hi = hex_val(src[1]);
+            int lo = hex_val(src[2]);
+            if (hi >= 0 && lo >= 0) {
+                dst[pos++] = (char)((hi << 4) | lo);
+                src += 3;
+                continue;
+            }
+            dst[pos++] = *src++;
+        } else {
+            dst[pos++] = *src++;
+        }
+    }
+    dst[pos] = '\0';
+}
+
+static size_t append_json_safe(char *dst, size_t cap, size_t pos, const char *s) {
+    if (!dst || !s) return pos;
+    while (*s != '\0' && pos + 1U < cap) {
+        char c = *s++;
+        if (c == '"' || c == '\\') {
+            c = '\'';
+        }
+        if ((unsigned char)c >= 0x20U && (unsigned char)c < 0x7FU) {
+            dst[pos++] = c;
+        }
+    }
+    dst[pos] = '\0';
+    return pos;
+}
+
+static size_t build_http_json(char *resp, size_t cap, const char *status, const char *body) {
+    size_t pos = 0U;
+    size_t blen = kstrlen(body);
+    pos = append_str(resp, cap, pos, "HTTP/1.0 ");
+    pos = append_str(resp, cap, pos, status);
+    pos = append_str(resp, cap, pos, "\r\nContent-Type: application/json\r\nContent-Length: ");
+    pos = append_u64(resp, cap, pos, (uint64_t)blen);
+    pos = append_str(resp, cap, pos, "\r\nConnection: close\r\n\r\n");
+    pos = append_str(resp, cap, pos, body);
+    return pos;
+}
+
+size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
+    char path[192];
+    char body[384];
+    size_t i = 0U;
+    size_t pos = 0U;
+
+    if (!req || !resp || resp_cap < 128U) {
+        return 0U;
+    }
+    if (kstrncmp(req, "GET ", 4U) != 0) {
+        return build_http_json(resp, resp_cap, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n");
+    }
+    req += 4U;
+    while (req[i] != '\0' && req[i] != ' ' && req[i] != '\r' && req[i] != '\n' && i + 1U < sizeof(path)) {
+        path[i] = req[i];
+        i++;
+    }
+    path[i] = '\0';
+    body[0] = '\0';
+
+    if (kstrcmp(path, "/") == 0 || kstrcmp(path, "/status") == 0) {
+        kheap_stats_t hs;
+        pmm_stats_t ps;
+        kheap_get_stats(&hs);
+        pmm_get_stats(&ps);
+        pos = append_str(body, sizeof(body), pos, "{\"os\":\"NC-OS\",\"version\":\"" NCOS_VERSION "\"");
+#ifndef NCOS_HOST_TEST
+        pos = append_str(body, sizeof(body), pos, ",\"uptime_ms\":");
+        pos = append_u64(body, sizeof(body), pos, pit_uptime_ms());
+        pos = append_str(body, sizeof(body), pos, ",\"tasks\":");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)sched_active_count());
+        pos = append_str(body, sizeof(body), pos, ",\"preempt_sw\":");
+        pos = append_u64(body, sizeof(body), pos, sched_preempt_switches());
+        pos = append_str(body, sizeof(body), pos, ",\"udp_rpc\":");
+        pos = append_u64(body, sizeof(body), pos, net_rpc_handled_count());
+#endif
+        pos = append_str(body, sizeof(body), pos, ",\"mem_used\":");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)hs.used_bytes);
+        pos = append_str(body, sizeof(body), pos, ",\"pmm_free\":");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)ps.free_pages);
+        pos = append_str(body, sizeof(body), pos, ",\"rag_facts\":");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)ai_mem_count());
+        pos = append_str(body, sizeof(body), pos, "}\n");
+        return build_http_json(resp, resp_cap, "200 OK", body);
+    }
+
+    if (kstrncmp(path, "/ask?q=", 7U) == 0) {
+        char q[160];
+        ai_infer_result_t res;
+        url_decode(path + 7U, q, sizeof(q));
+        if (ai_classify(q, &res)) {
+            pos = append_str(body, sizeof(body), pos, "{\"intent\":\"");
+            pos = append_str(body, sizeof(body), pos, ai_intent_name(res.intent));
+            pos = append_str(body, sizeof(body), pos, "\",\"confidence\":");
+            pos = append_u64(body, sizeof(body), pos, (uint64_t)(res.confidence_pct >= 0 ? res.confidence_pct : 0));
+            pos = append_str(body, sizeof(body), pos, ",\"query\":\"");
+            pos = append_json_safe(body, sizeof(body), pos, q);
+            pos = append_str(body, sizeof(body), pos, "\"}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
+        return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"empty_query\"}\n");
+    }
+
+    if (kstrncmp(path, "/recall?q=", 10U) == 0) {
+        char q[160];
+        ai_mem_hit_t hit;
+        url_decode(path + 10U, q, sizeof(q));
+        if (ai_mem_recall(q, &hit)) {
+            pos = append_str(body, sizeof(body), pos, "{\"found\":true,\"fact\":\"");
+            pos = append_json_safe(body, sizeof(body), pos, hit.text);
+            pos = append_str(body, sizeof(body), pos, "\"}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
+        return build_http_json(resp, resp_cap, "200 OK", "{\"found\":false}\n");
+    }
+
+    if (kstrncmp(path, "/xform?q=", 9U) == 0) {
+        char q[160];
+        ai_xform_result_t xr;
+        url_decode(path + 9U, q, sizeof(q));
+        if (ai_transformer_forward(q, &xr)) {
+            pos = append_str(body, sizeof(body), pos, "{\"heads\":2,\"h0\":\"");
+            pos = append_json_safe(body, sizeof(body), pos, xr.tokens[xr.head_focus_idx[0]]);
+            pos = append_str(body, sizeof(body), pos, "\",\"h1\":\"");
+            pos = append_json_safe(body, sizeof(body), pos, xr.tokens[xr.head_focus_idx[1]]);
+            pos = append_str(body, sizeof(body), pos, "\",\"tokens\":");
+            pos = append_u64(body, sizeof(body), pos, (uint64_t)xr.num_tokens);
+            pos = append_str(body, sizeof(body), pos, "}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
+        return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"empty_query\"}\n");
+    }
+
+    return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
+}
+
 #ifndef NCOS_HOST_TEST
 
 static const uint8_t g_guest_ip[4] = { 10U, 0U, 2U, 15U };
 static const uint8_t g_gw_ip[4]    = { 10U, 0U, 2U, 2U };
 static bool          g_net_sync_busy = false;
 static uint64_t      g_rpc_handled   = 0U;
+static uint64_t      g_http_handled  = 0U;
+static uint32_t      g_tcp_conns     = 0U;
+static uint32_t      g_tcp_srv_seq   = 0x4E430001U;
 
 uint64_t net_rpc_handled_count(void) {
     return g_rpc_handled;
 }
 
+uint64_t net_http_handled_count(void) {
+    return g_http_handled;
+}
+
 void net_rpc_poll_once(void) {
     static uint8_t rx[1600];
-    static uint8_t tx[512];
+    static uint8_t tx[1024];
     size_t rx_len = 0U;
     uint8_t my_mac[6];
     uint8_t sender_mac[6];
     uint8_t sender_ip[4];
     net_udp_packet_t pkt;
+    net_tcp_packet_t tpkt;
 
     if (g_net_sync_busy || !virtio_net_ready()) {
         return;
@@ -522,6 +853,53 @@ void net_rpc_poll_once(void) {
             if (ulen > 0U) {
                 (void)virtio_net_send(tx, ulen);
                 g_rpc_handled++;
+            }
+        }
+        return;
+    }
+
+    if (net_parse_tcp(rx, rx_len, g_guest_ip, NET_HTTP_PORT, &tpkt)) {
+        if ((tpkt.flags & TCP_FLAG_SYN) != 0U && (tpkt.flags & TCP_FLAG_ACK) == 0U) {
+            uint32_t isn = 0x4E430001U + (g_tcp_conns++ * 65536U);
+            size_t tlen = net_build_tcp(tx, sizeof(tx),
+                                        my_mac, tpkt.src_mac,
+                                        g_guest_ip, tpkt.src_ip,
+                                        NET_HTTP_PORT, tpkt.src_port,
+                                        isn, tpkt.seq + 1U,
+                                        (uint8_t)(TCP_FLAG_SYN | TCP_FLAG_ACK),
+                                        NULL, 0U);
+            g_tcp_srv_seq = isn + 1U;
+            if (tlen > 0U) {
+                (void)virtio_net_send(tx, tlen);
+            }
+        } else if (tpkt.payload_len > 0U) {
+            char hresp[640];
+            size_t hlen = net_http_handle_request((const char *)tpkt.payload, hresp, sizeof(hresp));
+            if (hlen > 0U) {
+                size_t tlen = net_build_tcp(tx, sizeof(tx),
+                                            my_mac, tpkt.src_mac,
+                                            g_guest_ip, tpkt.src_ip,
+                                            NET_HTTP_PORT, tpkt.src_port,
+                                            g_tcp_srv_seq,
+                                            tpkt.seq + (uint32_t)tpkt.payload_len,
+                                            (uint8_t)(TCP_FLAG_PSH | TCP_FLAG_ACK | TCP_FLAG_FIN),
+                                            (const uint8_t *)hresp, hlen);
+                g_tcp_srv_seq += (uint32_t)hlen + 1U;
+                if (tlen > 0U) {
+                    (void)virtio_net_send(tx, tlen);
+                    g_http_handled++;
+                }
+            }
+        } else if ((tpkt.flags & TCP_FLAG_FIN) != 0U) {
+            size_t tlen = net_build_tcp(tx, sizeof(tx),
+                                        my_mac, tpkt.src_mac,
+                                        g_guest_ip, tpkt.src_ip,
+                                        NET_HTTP_PORT, tpkt.src_port,
+                                        g_tcp_srv_seq, tpkt.seq + 1U,
+                                        TCP_FLAG_ACK,
+                                        NULL, 0U);
+            if (tlen > 0U) {
+                (void)virtio_net_send(tx, tlen);
             }
         }
     }

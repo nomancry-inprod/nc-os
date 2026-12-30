@@ -4,8 +4,11 @@ import os
 import select
 import subprocess
 import sys
+import json
 import socket
 import time
+import urllib.error
+import urllib.request
 
 
 def read_until(proc, marker, timeout=15.0):
@@ -46,6 +49,20 @@ def pick_free_udp_port():
     return port
 
 
+def pick_free_tcp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def http_get_json(port, path):
+    url = f"http://127.0.0.1:{port}{path}"
+    with urllib.request.urlopen(url, timeout=5.0) as resp:
+        return resp.status, json.loads(resp.read().decode("ascii"))
+
+
 def udp_rpc(port, message, retries=5, timeout=1.5):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
@@ -62,8 +79,12 @@ def udp_rpc(port, message, retries=5, timeout=1.5):
         sock.close()
 
 
-def start_qemu(iso_path, disk_path, udp_port=None):
-    netdev = f"user,id=n0,hostfwd=udp:127.0.0.1:{udp_port}-:9000" if udp_port else "user,id=n0"
+def start_qemu(iso_path, disk_path, udp_port=None, http_port=None):
+    netdev = "user,id=n0"
+    if udp_port:
+        netdev += f",hostfwd=udp:127.0.0.1:{udp_port}-:9000"
+    if http_port:
+        netdev += f",hostfwd=tcp:127.0.0.1:{http_port}-:8080"
     cmd = [
         "qemu-system-x86_64",
         "-cdrom", iso_path,
@@ -106,16 +127,17 @@ def main():
 
     # ================= BOOT 1: Full Subsystem + VirtIO Write + AI Train & Save =================
     udp_port = pick_free_udp_port()
-    proc = start_qemu(iso_path, disk_path, udp_port=udp_port)
+    http_port = pick_free_tcp_port()
+    proc = start_qemu(iso_path, disk_path, udp_port=udp_port, http_port=http_port)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.8.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.9.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.8.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.9.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.8.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.9.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -199,7 +221,7 @@ def main():
 
         # Live external host -> QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS UDP:9000 AI-RPC!
         r = udp_rpc(udp_port, "PING")
-        assert r == "PONG NC-OS v0.8.0", r
+        assert r == "PONG NC-OS v0.9.0", r
         r = udp_rpc(udp_port, "ASK check memory and heap")
         assert r.startswith("INTENT=MEM_DIAG"), r
         r = udp_rpc(udp_port, "REMEMBER remote udp rpc works over virtio net")
@@ -211,11 +233,30 @@ def main():
         r = udp_rpc(udp_port, "XFORM bare metal neural kernel")
         assert r.startswith("HEADS=2 H0="), r
         r = udp_rpc(udp_port, "STATUS")
-        assert "NC-OS v0.8.0" in r and "RAG_FACTS=3" in r, r
+        assert "NC-OS v0.9.0" in r and "RAG_FACTS=3" in r, r
 
         out = send_cmd(proc, "net rpc")
         assert "UDP port=9000 ip=10.0.2.15 handled=7" in out, out
         print(f"[E2E Boot 1] Live External UDP AI-RPC over 127.0.0.1:{udp_port}->10.0.2.15:9000 (7/7 RPCs OK)!")
+
+        # Live External TCP/HTTP/1.0 JSON API over QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS TCP:8080!
+        st, j = http_get_json(http_port, "/status")
+        assert st == 200 and j["os"] == "NC-OS" and j["version"] == "0.9.0" and j["rag_facts"] == 3, j
+        st, j = http_get_json(http_port, "/ask?q=check+memory+heap")
+        assert st == 200 and j["intent"] == "MEM_DIAG", j
+        st, j = http_get_json(http_port, "/recall?q=remote+udp+rpc")
+        assert st == 200 and j["found"] is True and "remote udp rpc" in j["fact"], j
+        st, j = http_get_json(http_port, "/xform?q=bare+metal+neural+kernel")
+        assert st == 200 and j["heads"] == 2 and j["tokens"] == 4, j
+        try:
+            http_get_json(http_port, "/does_not_exist")
+            assert False, "Expected HTTP 404"
+        except urllib.error.HTTPError as err:
+            assert err.code == 404, err.code
+
+        out = send_cmd(proc, "net http")
+        assert "TCP port=8080 ip=10.0.2.15 handled=5" in out, out
+        print(f"[E2E Boot 1] Live Bare-Metal TCP:8080 HTTP/1.0 JSON API over 127.0.0.1:{http_port} (5/5 incl. 404 OK)!")
 
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
@@ -227,7 +268,7 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.8.0" in boot_out, boot_out
+        assert "NC-OS v0.9.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
@@ -283,7 +324,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.8.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.9.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):

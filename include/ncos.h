@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.8.0"
+#define NCOS_VERSION "0.9.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -405,10 +405,31 @@ bool virtio_net_poll_recv(uint8_t *out_frame, size_t cap, size_t *out_len);
 bool     net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms);
 void     net_rpc_poll_once(void);
 uint64_t net_rpc_handled_count(void);
+uint64_t net_http_handled_count(void);
 #endif
 
-/* ---- Bare-Metal Ethernet/ARP/IPv4/ICMP/UDP + AI-RPC Stack (net/net.c) ---- */
+/* ---- Bare-Metal Ethernet/ARP/IPv4/ICMP/UDP/TCP + HTTP/AI-RPC Stack (net/net.c) ---- */
 #define NET_RPC_PORT        9000U
+#define NET_HTTP_PORT       8080U
+#define NET_TCP_PAYLOAD_MAX 512U
+
+#define TCP_FLAG_FIN 0x01U
+#define TCP_FLAG_SYN 0x02U
+#define TCP_FLAG_RST 0x04U
+#define TCP_FLAG_PSH 0x08U
+#define TCP_FLAG_ACK 0x10U
+
+typedef struct {
+    uint8_t  src_mac[6];
+    uint8_t  src_ip[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint32_t seq;
+    uint32_t ack;
+    uint8_t  flags;
+    uint8_t  payload[NET_TCP_PAYLOAD_MAX];
+    size_t   payload_len;
+} net_tcp_packet_t;
 #define NET_UDP_PAYLOAD_MAX 256U
 
 typedef struct {
@@ -430,6 +451,9 @@ bool     net_parse_icmp_reply(const uint8_t *frame, size_t len, uint16_t expecte
 size_t   net_build_udp(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t dst_mac[6], const uint8_t src_ip[4], const uint8_t dst_ip[4], uint16_t src_port, uint16_t dst_port, const uint8_t *payload, size_t payload_len);
 bool     net_parse_udp(const uint8_t *frame, size_t len, const uint8_t expected_dst_ip[4], uint16_t expected_dst_port, net_udp_packet_t *out);
 size_t   net_rpc_handle_command(const char *req, char *resp, size_t resp_cap);
+size_t   net_build_tcp(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t dst_mac[6], const uint8_t src_ip[4], const uint8_t dst_ip[4], uint16_t src_port, uint16_t dst_port, uint32_t seq, uint32_t ack, uint8_t flags, const uint8_t *payload, size_t payload_len);
+bool     net_parse_tcp(const uint8_t *frame, size_t len, const uint8_t expected_dst_ip[4], uint16_t expected_dst_port, net_tcp_packet_t *out);
+size_t   net_http_handle_request(const char *req, char *resp, size_t resp_cap);
 
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST

@@ -146,7 +146,7 @@ static void cmd_help(void) {
     kputs("  ls | cat | write | rm      - In-memory RamFS operations\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
-    kputs("  net <info|ping|rpc>        - VirtIO-Net NIC, ICMP ping & UDP:9000 AI-RPC\n");
+    kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
     kputs("  ring3                      - Load ELF64 in isolated CR3 & run Ring-3 (CPL=3)\n");
     kputs("  preempt                    - Prove hardware IRQ0 preemption of non-yielding hog\n");
     kputs("  mkbin <hello|probe> <file> - Install Ring-3 ELF64 binary onto NCFS disk\n");
@@ -646,8 +646,18 @@ static void cmd_net(const char *args) {
         kputs(" ip=10.0.2.15 handled=");
         kprint_u64(net_rpc_handled_count());
         kputs(" cmds=PING|ASK|RECALL|REMEMBER|ATTN|XFORM|STATUS\n");
+    } else if (kstrcmp(sub, "http") == 0) {
+        if (!virtio_net_ready()) {
+            kputs("[net-http] VirtIO-Net not attached\n");
+            return;
+        }
+        kputs("[net-http] TCP port=");
+        kprint_u64(NET_HTTP_PORT);
+        kputs(" ip=10.0.2.15 handled=");
+        kprint_u64(net_http_handled_count());
+        kputs(" routes=/status,/ask,/recall,/xform\n");
     } else {
-        kputs("[error] usage: net <info|ping|rpc>\n");
+        kputs("[error] usage: net <info|ping|rpc|http>\n");
     }
 }
 
@@ -1152,6 +1162,31 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
     kputs(line);
 }
 
+static void shell_try_tab_complete(char *line, size_t *len) {
+    static const char *const cmds[] = {
+        "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
+        "spawn", "kill", "yield", "ipc", "ls", "cat", "write", "rm",
+        "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
+        "ai", "history", "selftest", "reboot", "halt"
+    };
+    size_t i;
+    size_t matches = 0U;
+    size_t last_idx = 0U;
+    if (*len == 0U) {
+        return;
+    }
+    line[*len] = '\0';
+    for (i = 0U; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        if (kstrncmp(cmds[i], line, *len) == 0) {
+            matches++;
+            last_idx = i;
+        }
+    }
+    if (matches == 1U) {
+        shell_replace_line(line, len, cmds[last_idx]);
+    }
+}
+
 void shell_run(void) {
     char line[SHELL_LINE_MAX];
     size_t len;
@@ -1187,6 +1222,10 @@ void shell_run(void) {
                         }
                     }
                 }
+                continue;
+            }
+            if (c == '\t') {
+                shell_try_tab_complete(line, &len);
                 continue;
             }
             if (c == '\b' || c == 0x7F) {

@@ -116,7 +116,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     }
 
     if (virtio_net_ready() && sched_spawn("net_rpc_daemon", net_rpc_daemon_task, NULL, 6U) > 0) {
-        kputs("[init] Bare-metal UDP AI-RPC daemon listening on 10.0.2.15:9000\n");
+        kputs("[init] Bare-metal UDP:9000 AI-RPC & TCP:8080 HTTP/1.0 JSON daemon listening\n");
     }
 
     cpu_sti();
