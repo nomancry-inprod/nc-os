@@ -432,6 +432,88 @@ static void cmd_preempt_test(void) {
     kputs("\n");
 }
 
+typedef struct {
+    uint32_t expected_code;
+    volatile int64_t exit_code;
+    volatile uint64_t cr3_used;
+    volatile bool done;
+} mp_worker_ctx_t;
+
+static void r3_mp_worker_task(void *arg) {
+    mp_worker_ctx_t *ctx = (mp_worker_ctx_t *)arg;
+    uint8_t elf_buf[256];
+    size_t elf_len;
+    void *pages[VMM_MAX_BASE_PAGES];
+    vmm_space_t uspace;
+    uint64_t entry = 0U;
+    uint64_t user_rsp = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
+    size_t i;
+
+    for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+        pages[i] = pmm_alloc_page();
+    }
+    elf_len = elf64_build_ring3_spin(elf_buf, sizeof(elf_buf), ctx->expected_code);
+    if (elf_len == 0U || !elf64_load_into_pages(elf_buf, elf_len, pages, VMM_MAX_BASE_PAGES, &entry) ||
+        !vmm_create_user_space_pages(pages, VMM_MAX_BASE_PAGES, true, &uspace)) {
+        for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+            if (pages[i]) {
+                (void)pmm_free_page(pages[i]);
+            }
+        }
+        ctx->exit_code = -1;
+        ctx->done = true;
+        return;
+    }
+
+    ctx->cr3_used = uspace.cr3;
+    sched_set_current_vmm(&uspace);
+    ctx->exit_code = usermode_enter(entry, user_rsp, sched_current_umode_rsp_slot());
+    sched_set_current_vmm(NULL);
+    vmm_destroy_user_space(&uspace);
+    ctx->done = true;
+}
+
+static void cmd_ring3_mp(void) {
+    static mp_worker_ctx_t w_a;
+    static mp_worker_ctx_t w_b;
+    pmm_stats_t pmm_before;
+    pmm_stats_t pmm_after;
+    uint64_t r3_sw_before = sched_ring3_preempt_switches();
+    uint64_t deadline;
+
+    kmemset(&w_a, 0, sizeof(w_a));
+    kmemset(&w_b, 0, sizeof(w_b));
+    w_a.expected_code = 101U;
+    w_b.expected_code = 202U;
+
+    pmm_get_stats(&pmm_before);
+    if (sched_spawn("r3_worker_a", r3_mp_worker_task, &w_a, 5U) < 0 ||
+        sched_spawn("r3_worker_b", r3_mp_worker_task, &w_b, 5U) < 0) {
+        kputs("[error] failed to spawn concurrent Ring-3 workers\n");
+        return;
+    }
+
+    deadline = pit_ticks() + 400U;
+    while ((!w_a.done || !w_b.done) && pit_ticks() < deadline) {
+        sched_yield();
+    }
+    pmm_get_stats(&pmm_after);
+
+    kputs("[ring3-mp] worker_a(cr3=");
+    kprint_hex(w_a.cr3_used);
+    kputs(" exit=");
+    kprint_i64(w_a.exit_code);
+    kputs(") worker_b(cr3=");
+    kprint_hex(w_b.cr3_used);
+    kputs(" exit=");
+    kprint_i64(w_b.exit_code);
+    kputs(") r3_preempt_sw=+");
+    kprint_u64(sched_ring3_preempt_switches() - r3_sw_before);
+    kputs(" pmm_leaks=");
+    kprint_u64(pmm_after.used_pages - pmm_before.used_pages);
+    kputs("\n");
+}
+
 static void cmd_ring3(const char *args) {
     char mode[16];
     uint8_t elf_buf[512];
@@ -440,21 +522,27 @@ static void cmd_ring3(const char *args) {
     vmm_space_t uspace;
     pmm_stats_t pmm_before;
     pmm_stats_t pmm_after;
-    uint64_t kcr3 = vmm_kernel_cr3();
     uint64_t user_entry = VMM_USER_VADDR;
     uint64_t user_rsp   = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
     uint64_t ucr3;
+    uint64_t demand_mapped;
     int64_t rc;
 
     next_token(args, mode, sizeof(mode));
+    if (kstrcmp(mode, "mp") == 0) {
+        cmd_ring3_mp();
+        return;
+    }
     if (mode[0] == '\0' || kstrcmp(mode, "hello") == 0) {
         elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(mode, "fsio") == 0) {
         elf_len = elf64_build_ring3_fsio(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(mode, "fault") == 0) {
         elf_len = elf64_build_ring3_fault(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(mode, "brk") == 0) {
+        elf_len = elf64_build_ring3_brk(elf_buf, sizeof(elf_buf));
     } else {
-        kputs("[error] usage: ring3 [hello|fsio|fault]\n");
+        kputs("[error] usage: ring3 [hello|fsio|fault|brk|mp]\n");
         return;
     }
 
@@ -469,9 +557,10 @@ static void cmd_ring3(const char *args) {
     }
     ucr3 = uspace.cr3;
     fd_reset_table();
-    vmm_write_cr3(ucr3);
-    rc = usermode_enter(user_entry, user_rsp);
-    vmm_write_cr3(kcr3);
+    sched_set_current_vmm(&uspace);
+    rc = usermode_enter(user_entry, user_rsp, sched_current_umode_rsp_slot());
+    sched_set_current_vmm(NULL);
+    demand_mapped = uspace.demand_pages;
     fd_reset_table();
     vmm_destroy_user_space(&uspace);
     pmm_get_stats(&pmm_after);
@@ -490,6 +579,12 @@ static void cmd_ring3(const char *args) {
         kputs(")");
     } else if (kstrcmp(mode, "fsio") == 0 && rc == 45) {
         kputs(" (POSIX open/write/read/close verified)");
+    } else if (kstrcmp(mode, "brk") == 0 && rc == 66) {
+        kputs(" (demand_pages=");
+        kprint_u64(demand_mapped);
+        kputs(" pmm_leaks=");
+        kprint_u64(pmm_after.used_pages - pmm_before.used_pages);
+        kputs(")");
     }
     kputs("\n");
 }
@@ -542,7 +637,6 @@ static void cmd_exec(const char *args) {
     size_t elf_len = 0U;
     uint64_t entry = 0U;
     vmm_space_t uspace;
-    uint64_t kcr3 = vmm_kernel_cr3();
     uint64_t ucr3;
     uint64_t user_rsp = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
     int64_t rc;
@@ -583,9 +677,9 @@ static void cmd_exec(const char *args) {
     }
     ucr3 = uspace.cr3;
     fd_reset_table();
-    vmm_write_cr3(ucr3);
-    rc = usermode_enter(entry, user_rsp);
-    vmm_write_cr3(kcr3);
+    sched_set_current_vmm(&uspace);
+    rc = usermode_enter(entry, user_rsp, sched_current_umode_rsp_slot());
+    sched_set_current_vmm(NULL);
     fd_reset_table();
     vmm_destroy_user_space(&uspace);
 

@@ -3,8 +3,9 @@
 
 #ifndef NCOS_HOST_TEST
 
-#define TASK_STACK_SIZE 8192U
-#define SCHED_QUANTUM   5U /* 5 PIT ticks = 50 ms */
+#define TASK_STACK_SIZE     8192U
+#define TASK_IRQ_STACK_SIZE 4096U
+#define SCHED_QUANTUM       5U /* 5 PIT ticks = 50 ms */
 
 extern void ctx_switch(uint64_t **old_rsp, uint64_t *new_rsp);
 extern void task_trampoline(void);
@@ -18,7 +19,11 @@ typedef struct {
     uint64_t     ticks_run;
     uint64_t     wake_tick;
     uint32_t     priority;
+    vmm_space_t *vmm;
+    uint64_t     umode_saved_rsp;
+    uint64_t     kstack_top;
     uint8_t      stack[TASK_STACK_SIZE] __attribute__((aligned(16)));
+    uint8_t      irq_stack[TASK_IRQ_STACK_SIZE] __attribute__((aligned(16)));
 } ktask_t;
 
 static ktask_t           g_tasks[SCHED_MAX_TASKS];
@@ -27,23 +32,26 @@ static uint32_t          g_next_pid = 1U;
 static volatile uint32_t g_slice_ticks = 0U;
 static volatile uint64_t g_preempt_marks = 0U;
 static volatile uint64_t g_preempt_switches = 0U;
+static volatile uint64_t g_ring3_preempt_switches = 0U;
 static volatile bool     g_preempt_pending = false;
 static bool              g_sched_ready = false;
 
 void sched_init(void) {
     kmemset(g_tasks, 0, sizeof(g_tasks));
-    g_tasks[0].pid      = 0U;
+    g_tasks[0].pid        = 0U;
     kstrncpy(g_tasks[0].name, "kernel_shell", SCHED_NAME_MAX);
-    g_tasks[0].state    = TASK_RUNNING;
-    g_tasks[0].priority = 10U;
-    g_tasks[0].switches = 1U;
-    g_current           = 0;
-    g_next_pid          = 1U;
-    g_slice_ticks       = 0U;
-    g_preempt_marks     = 0U;
-    g_preempt_switches  = 0U;
-    g_preempt_pending   = false;
-    g_sched_ready       = true;
+    g_tasks[0].state      = TASK_RUNNING;
+    g_tasks[0].priority   = 10U;
+    g_tasks[0].switches   = 1U;
+    g_tasks[0].kstack_top = tss_default_rsp0();
+    g_current             = 0;
+    g_next_pid            = 1U;
+    g_slice_ticks         = 0U;
+    g_preempt_marks       = 0U;
+    g_preempt_switches    = 0U;
+    g_ring3_preempt_switches = 0U;
+    g_preempt_pending     = false;
+    g_sched_ready         = true;
 }
 
 int sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t priority) {
@@ -68,11 +76,12 @@ int sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t prior
     }
 
     kmemset(&g_tasks[slot], 0, sizeof(ktask_t));
-    g_tasks[slot].pid      = g_next_pid++;
+    g_tasks[slot].pid        = g_next_pid++;
     kstrncpy(g_tasks[slot].name, name, SCHED_NAME_MAX);
-    g_tasks[slot].state    = TASK_READY;
-    g_tasks[slot].priority = priority;
-    g_tasks[slot].switches = 0U;
+    g_tasks[slot].state      = TASK_READY;
+    g_tasks[slot].priority   = priority;
+    g_tasks[slot].switches   = 0U;
+    g_tasks[slot].kstack_top = ((uint64_t)(uintptr_t)&g_tasks[slot].irq_stack[TASK_IRQ_STACK_SIZE]) & ~(uint64_t)0xFULL;
 
     sp = (uint64_t *)(void *)(&g_tasks[slot].stack[TASK_STACK_SIZE]);
     sp = (uint64_t *)((uintptr_t)sp & ~(uintptr_t)0xFU);
@@ -151,10 +160,36 @@ void sched_sleep_ms(uint64_t ms) {
     }
 }
 
+void sched_set_current_vmm(vmm_space_t *sp) {
+    uint64_t flags = irq_save_disable();
+    g_tasks[g_current].vmm = sp;
+    if (sp) {
+        tss_set_rsp0(g_tasks[g_current].kstack_top);
+        vmm_write_cr3(sp->cr3);
+    } else {
+        vmm_write_cr3(vmm_kernel_cr3());
+    }
+    irq_restore(flags);
+}
+
+vmm_space_t *sched_current_vmm(void) {
+    return g_tasks[g_current].vmm;
+}
+
+uint64_t *sched_current_umode_rsp_slot(void) {
+    return &g_tasks[g_current].umode_saved_rsp;
+}
+
+uint64_t sched_current_umode_rsp(void) {
+    return g_tasks[g_current].umode_saved_rsp;
+}
+
 static bool sched_switch_locked(void) {
     size_t prev = g_current;
     size_t next = prev;
     size_t i;
+    uint64_t prev_cr3;
+    uint64_t next_cr3;
 
     for (i = 1; i <= SCHED_MAX_TASKS; i++) {
         size_t cand = (prev + i) % SCHED_MAX_TASKS;
@@ -175,6 +210,13 @@ static bool sched_switch_locked(void) {
     g_tasks[next].switches++;
     g_current = next;
 
+    prev_cr3 = g_tasks[prev].vmm ? g_tasks[prev].vmm->cr3 : vmm_kernel_cr3();
+    next_cr3 = g_tasks[next].vmm ? g_tasks[next].vmm->cr3 : vmm_kernel_cr3();
+    tss_set_rsp0(g_tasks[next].kstack_top);
+    if (next_cr3 != prev_cr3) {
+        vmm_write_cr3(next_cr3);
+    }
+
     ctx_switch(&g_tasks[prev].rsp, g_tasks[next].rsp);
     return true;
 }
@@ -187,16 +229,23 @@ void sched_yield(void) {
 }
 
 void sched_maybe_preempt(void) {
+    bool was_ring3;
     if (!g_sched_ready || !g_preempt_pending) {
         return;
     }
     g_preempt_pending = false;
+    was_ring3 = (g_tasks[g_current].vmm != NULL);
     if (sched_switch_locked()) {
         g_preempt_switches++;
+        if (was_ring3) {
+            g_ring3_preempt_switches++;
+        }
     }
 }
 
 void sched_task_exit(void) {
+    g_tasks[g_current].vmm = NULL;
+    vmm_write_cr3(vmm_kernel_cr3());
     g_tasks[g_current].state = TASK_ZOMBIE;
     for (;;) {
         sched_yield();
@@ -213,6 +262,10 @@ uint64_t sched_preempt_count(void) {
 
 uint64_t sched_preempt_switches(void) {
     return g_preempt_switches;
+}
+
+uint64_t sched_ring3_preempt_switches(void) {
+    return g_ring3_preempt_switches;
 }
 
 size_t sched_list(task_info_t *out, size_t max_items) {

@@ -369,7 +369,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.10.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.11.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -386,7 +386,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.10.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.11.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -517,6 +517,51 @@ static void test_wx_and_posix_fd(void) {
     assert(fd_read((int)fd, rbuf, 32U) == 10 && kstrcmp(rbuf, "NCFS_FD_OK") == 0);
     assert(fd_close((int)fd) == 0);
     assert(fd_open_count() == 0U);
+
+    /* 5. Demand Paging (SYS_BRK + lazy #PF) & Multi-Process Per-Page VMM (positive + negative) */
+    {
+        pmm_stats_t s0, s1;
+        void *pages[VMM_MAX_BASE_PAGES];
+        vmm_space_t msp;
+        uint64_t phys = 0U;
+        size_t i;
+
+        pmm_get_stats(&s0);
+        for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+            pages[i] = pmm_alloc_page();
+            assert(pages[i] != NULL);
+        }
+        elen = elf64_build_ring3_spin(elf, sizeof(elf), 101U);
+        assert(elen > 120U && elf64_load_into_pages(elf, elen, pages, VMM_MAX_BASE_PAGES, &entry));
+        assert(entry == VMM_USER_VADDR);
+        assert(vmm_create_user_space_pages(pages, VMM_MAX_BASE_PAGES, true, &msp));
+
+        /* SYS_BRK lazy reservation */
+        assert(vmm_brk(&msp, 0U) == VMM_USER_VADDR + 0x4000ULL);
+        assert(vmm_brk(&msp, VMM_USER_VADDR + 0x6000ULL) == VMM_USER_VADDR + 0x6000ULL);
+        assert(!vmm_translate(&msp, VMM_USER_VADDR + 0x4000ULL, &phys)); /* Not mapped yet! */
+
+        /* Negative #PF: present fault (err=0x7 W^X) or out-of-brk address MUST NOT be demand-mapped */
+        assert(!vmm_handle_demand_pf(&msp, VMM_USER_VADDR + 0x4000ULL, 0x7U));
+        assert(!vmm_handle_demand_pf(&msp, VMM_USER_VADDR + 0x7000ULL, 0x6U));
+
+        /* Positive #PF: Not-Present fault inside [brk_base, brk_curr) maps fresh PMM page */
+        assert(vmm_handle_demand_pf(&msp, VMM_USER_VADDR + 0x4010ULL, 0x6U));
+        assert(vmm_handle_demand_pf(&msp, VMM_USER_VADDR + 0x5000ULL, 0x6U));
+        assert(msp.demand_pages == 2U);
+        assert(vmm_translate(&msp, VMM_USER_VADDR + 0x4010ULL, &phys));
+        assert(vmm_translate(&msp, VMM_USER_VADDR + 0x5000ULL, &phys));
+        assert(vmm_is_user_range_space(&msp, VMM_USER_VADDR + 0x4000ULL, 64U, true));
+
+        /* Destroy frees base pages + page tables + demand-paged frames with ZERO PMM leaks! */
+        vmm_destroy_user_space(&msp);
+        pmm_get_stats(&s1);
+        assert(s1.used_pages == s0.used_pages);
+
+        /* Ring-3 brk ELF builder sanity */
+        elen = elf64_build_ring3_brk(elf, sizeof(elf));
+        assert(elen > 200U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
+    }
 }
 
 int main(void) {

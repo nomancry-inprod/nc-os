@@ -1,15 +1,10 @@
 #include "ncos.h"
 
 /*
- * NC-OS Per-Process 4-Level x86_64 Virtual Memory Manager (CR3 Isolation + W^X / NX)
- * Maps an isolated Ring-3 user virtual window at VMM_USER_VADDR (0x40000000)
- * using 4 KiB pages allocated from the PMM, while sharing PML4[0]->PDPT[0]
- * (supervisor-only) so kernel trap handlers remain accessible on Ring-0 entry
- * and completely inaccessible to Ring-3.
- *
- * W^X Policy:
- *   - Page 0 (0x40000000..0x40000FFF): Code/Rodata -> P | U (Read + Exec, NO Write)
- *   - Pages 1..N-1 (0x40001000..):     Data/Stack  -> P | W | U | NX (Read + Write, NO Exec)
+ * NC-OS Per-Process 4-Level x86_64 Virtual Memory Manager
+ * - CR3 Isolation + W^X / NX Protection
+ * - Per-process independent physical frames (multi-process Ring-3)
+ * - Lazy Demand Paging on #PF via SYS_BRK (0x40004000..0x40010000)
  */
 
 #define PTE_ADDR_MSK 0x000FFFFFFFFFF000ULL
@@ -32,28 +27,17 @@ uint64_t vmm_read_cr3(void) {
 void vmm_write_cr3(uint64_t cr3) {
     __asm__ __volatile__("movq %0, %%cr3" : : "r"(cr3) : "memory");
 }
+
+static void vmm_invlpg(uint64_t vaddr) {
+    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+}
 #endif
 
-bool vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out) {
-    uint64_t *pml4;
-    uint64_t *pdpt;
-    uint64_t *pd;
-    uint64_t *pt;
-    size_t num_pages;
-    size_t i;
-
-    if (!out || size_bytes == 0U || (phys_arena & 0xFFFULL) != 0U) {
-        return false;
-    }
-    num_pages = (size_bytes + 4095U) / 4096U;
-    if (num_pages == 0U || num_pages > 512U) {
-        return false;
-    }
-
-    pml4 = (uint64_t *)pmm_alloc_page();
-    pdpt = (uint64_t *)pmm_alloc_page();
-    pd   = (uint64_t *)pmm_alloc_page();
-    pt   = (uint64_t *)pmm_alloc_page();
+static bool vmm_alloc_tables(vmm_space_t *out) {
+    uint64_t *pml4 = (uint64_t *)pmm_alloc_page();
+    uint64_t *pdpt = (uint64_t *)pmm_alloc_page();
+    uint64_t *pd   = (uint64_t *)pmm_alloc_page();
+    uint64_t *pt   = (uint64_t *)pmm_alloc_page();
     if (!pml4 || !pdpt || !pd || !pt) {
         if (pml4) (void)pmm_free_page(pml4);
         if (pdpt) (void)pmm_free_page(pdpt);
@@ -67,39 +51,161 @@ bool vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *
     kmemset(pd,   0, 4096U);
     kmemset(pt,   0, 4096U);
 
-    /* PML4[0] -> user PDPT */
     pml4[0] = ((uint64_t)(uintptr_t)pdpt & PTE_ADDR_MSK) | PTE_DIR_U;
-
 #ifndef NCOS_HOST_TEST
-    /* Share supervisor-only kernel first 1 GiB (PDPT[0]) for IDT/GDT/TSS/syscall entry */
     pdpt[0] = pdpt_table[0];
 #endif
-
-    /* PDPT[1] covers 0x40000000..0x7FFFFFFF (1 GiB..2 GiB) -> user PD -> user PT */
     pdpt[1] = ((uint64_t)(uintptr_t)pd & PTE_ADDR_MSK) | PTE_DIR_U;
     pd[0]   = ((uint64_t)(uintptr_t)pt & PTE_ADDR_MSK) | PTE_DIR_U;
 
-    for (i = 0U; i < num_pages; i++) {
-        uint64_t paddr = phys_arena + (uint64_t)i * 4096ULL;
-        uint64_t flags = (i == 0U)
-            ? (VMM_PTE_PRESENT | VMM_PTE_USER)
-            : (VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER | VMM_PTE_NX);
-        pt[i] = (paddr & PTE_ADDR_MSK) | flags;
-    }
-
+    kmemset(out, 0, sizeof(*out));
     out->cr3        = (uint64_t)(uintptr_t)pml4;
     out->pml4       = pml4;
     out->pdpt       = pdpt;
     out->pd         = pd;
     out->pt         = pt;
     out->user_vaddr = VMM_USER_VADDR;
-    out->num_pages  = num_pages;
+    out->brk_base   = VMM_USER_VADDR + VMM_USER_WINDOW_SIZE;
+    out->brk_curr   = out->brk_base;
+    out->brk_limit  = VMM_USER_VADDR + VMM_USER_BRK_MAX_SIZE;
+    return true;
+}
+
+bool vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out) {
+    size_t num_pages;
+    size_t i;
+
+    if (!out || size_bytes == 0U || (phys_arena & 0xFFFULL) != 0U) {
+        return false;
+    }
+    num_pages = (size_bytes + 4095U) / 4096U;
+    if (num_pages == 0U || num_pages > 512U) {
+        return false;
+    }
+    if (!vmm_alloc_tables(out)) {
+        return false;
+    }
+
+    for (i = 0U; i < num_pages; i++) {
+        uint64_t paddr = phys_arena + (uint64_t)i * 4096ULL;
+        uint64_t flags = (i == 0U)
+            ? (VMM_PTE_PRESENT | VMM_PTE_USER)
+            : (VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER | VMM_PTE_NX);
+        out->pt[i] = (paddr & PTE_ADDR_MSK) | flags;
+    }
+    out->num_pages = num_pages;
+    out->brk_base  = VMM_USER_VADDR + (uint64_t)num_pages * 4096ULL;
+    out->brk_curr  = out->brk_base;
+    return true;
+}
+
+bool vmm_create_user_space_pages(void *const *phys_pages, size_t num_pages, bool take_ownership, vmm_space_t *out) {
+    size_t i;
+
+    if (!out || !phys_pages || num_pages == 0U || num_pages > VMM_MAX_BASE_PAGES) {
+        return false;
+    }
+    for (i = 0U; i < num_pages; i++) {
+        if (!phys_pages[i] || (((uint64_t)(uintptr_t)phys_pages[i]) & 0xFFFULL) != 0U) {
+            return false;
+        }
+    }
+    if (!vmm_alloc_tables(out)) {
+        return false;
+    }
+
+    for (i = 0U; i < num_pages; i++) {
+        uint64_t paddr = (uint64_t)(uintptr_t)phys_pages[i];
+        uint64_t flags = (i == 0U)
+            ? (VMM_PTE_PRESENT | VMM_PTE_USER)
+            : (VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER | VMM_PTE_NX);
+        out->pt[i] = (paddr & PTE_ADDR_MSK) | flags;
+        out->base_pages[i] = phys_pages[i];
+    }
+    out->num_pages       = num_pages;
+    out->owns_base_pages = take_ownership;
+    out->brk_base        = VMM_USER_VADDR + (uint64_t)num_pages * 4096ULL;
+    out->brk_curr        = out->brk_base;
+    return true;
+}
+
+uint64_t vmm_brk(vmm_space_t *sp, uint64_t new_brk) {
+    if (!sp) {
+        return 0U;
+    }
+    if (new_brk == 0U) {
+        return sp->brk_curr;
+    }
+    if (new_brk < sp->brk_base || new_brk > sp->brk_limit) {
+        return sp->brk_curr;
+    }
+    sp->brk_curr = new_brk;
+    return sp->brk_curr;
+}
+
+bool vmm_handle_demand_pf(vmm_space_t *sp, uint64_t fault_vaddr, uint64_t err_code) {
+    size_t pt_i;
+    void *page;
+    uint64_t paddr;
+
+    if (!sp || !sp->pt) {
+        return false;
+    }
+    /* Only handle Not-Present (P=0) faults within [brk_base, brk_curr) */
+    if ((err_code & 1ULL) != 0U) {
+        return false;
+    }
+    if (fault_vaddr < sp->brk_base || fault_vaddr >= sp->brk_curr) {
+        return false;
+    }
+    pt_i = (size_t)((fault_vaddr - VMM_USER_VADDR) >> 12);
+    if (pt_i < sp->num_pages || pt_i >= 512U) {
+        return false;
+    }
+    if ((sp->pt[pt_i] & VMM_PTE_PRESENT) != 0U) {
+        return false;
+    }
+    page = pmm_alloc_page();
+    if (!page) {
+        return false;
+    }
+    kmemset(page, 0, 4096U);
+    paddr = (uint64_t)(uintptr_t)page;
+    sp->pt[pt_i] = (paddr & PTE_ADDR_MSK)
+                 | VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER | VMM_PTE_NX;
+    sp->demand_pages++;
+#ifndef NCOS_HOST_TEST
+    vmm_invlpg(fault_vaddr & ~0xFFFULL);
+#endif
     return true;
 }
 
 void vmm_destroy_user_space(vmm_space_t *sp) {
+    size_t i;
     if (!sp) {
         return;
+    }
+    /* Free any lazily demand-paged heap frames */
+    if (sp->pt) {
+        size_t max_pt = (size_t)((sp->brk_limit - VMM_USER_VADDR) >> 12);
+        if (max_pt > 512U) {
+            max_pt = 512U;
+        }
+        for (i = sp->num_pages; i < max_pt; i++) {
+            if ((sp->pt[i] & VMM_PTE_PRESENT) != 0U) {
+                void *page = (void *)(uintptr_t)(sp->pt[i] & PTE_ADDR_MSK);
+                (void)pmm_free_page(page);
+                sp->pt[i] = 0U;
+            }
+        }
+    }
+    if (sp->owns_base_pages) {
+        for (i = 0U; i < sp->num_pages && i < VMM_MAX_BASE_PAGES; i++) {
+            if (sp->base_pages[i]) {
+                (void)pmm_free_page(sp->base_pages[i]);
+                sp->base_pages[i] = NULL;
+            }
+        }
     }
     if (sp->pt)   (void)pmm_free_page(sp->pt);
     if (sp->pd)   (void)pmm_free_page(sp->pd);
@@ -166,9 +272,11 @@ bool vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags) 
     return true;
 }
 
-bool vmm_is_user_range(uint64_t addr, size_t len, bool write_access) {
+bool vmm_is_user_range_space(const vmm_space_t *sp, uint64_t addr, size_t len, bool write_access) {
     uint64_t lo = write_access ? (VMM_USER_VADDR + 4096ULL) : VMM_USER_VADDR;
-    uint64_t hi = VMM_USER_VADDR + VMM_USER_WINDOW_SIZE;
+    uint64_t hi = (sp && sp->brk_curr >= VMM_USER_VADDR + VMM_USER_WINDOW_SIZE)
+        ? sp->brk_curr
+        : (VMM_USER_VADDR + VMM_USER_WINDOW_SIZE);
     if (len == 0U) {
         return (addr >= lo && addr < hi);
     }
@@ -176,4 +284,8 @@ bool vmm_is_user_range(uint64_t addr, size_t len, bool write_access) {
         return false;
     }
     return (uint64_t)len <= (hi - addr);
+}
+
+bool vmm_is_user_range(uint64_t addr, size_t len, bool write_access) {
+    return vmm_is_user_range_space(NULL, addr, len, write_access);
 }

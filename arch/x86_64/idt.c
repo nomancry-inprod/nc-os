@@ -137,9 +137,8 @@ void isr_dispatch(isr_frame_t *frame) {
         if (irq == 0U) {
             pit_on_tick();
             pic_send_eoi(irq);
-            if ((frame->cs & 3U) == 0U) {
-                sched_maybe_preempt();
-            }
+            /* True hardware preemption for BOTH Ring-0 and Ring-3 processes! */
+            sched_maybe_preempt();
             return;
         } else if (irq == 1U) {
             kbd_on_irq();
@@ -148,14 +147,21 @@ void isr_dispatch(isr_frame_t *frame) {
         return;
     }
 
-    /* Hardware Ring-3 fault containment: kill offending user process, keep kernel alive */
+    /* Ring-3 exceptions: first attempt lazy demand paging on #PF, else kill safely */
     if ((frame->cs & 3U) == 3U) {
+        uint64_t cr2 = 0U;
+        if (frame->vector == 14U) {
+            cr2 = read_cr2();
+            if (vmm_handle_demand_pf(sched_current_vmm(), cr2, frame->err_code)) {
+                return;
+            }
+        }
         g_ring3_faults++;
         kputs("\n[ring3-fault] vec=");
         kprint_u64(frame->vector);
         if (frame->vector == 14U) {
             kputs(" (#PF SIGSEGV) cr2=");
-            kprint_hex(read_cr2());
+            kprint_hex(cr2);
         } else if (frame->vector == 13U) {
             kputs(" (#GP SIGGPF)");
         } else if (frame->vector == 6U) {
@@ -168,7 +174,7 @@ void isr_dispatch(isr_frame_t *frame) {
         kputs(" rip=");
         kprint_hex(frame->rip);
         kputs(" -> process killed safely\n");
-        usermode_exit_to_kernel(-(int64_t)frame->vector);
+        usermode_exit_to_kernel(-(int64_t)frame->vector, sched_current_umode_rsp());
         return;
     }
 

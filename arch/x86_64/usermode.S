@@ -1,14 +1,8 @@
-/* NC-OS x86_64 Ring-3 User-Mode Entry & Clean Kernel Return
- * int64_t usermode_enter(uint64_t entry_rip, uint64_t user_rsp);
- * void    usermode_exit_to_kernel(int64_t exit_code);
+/* NC-OS x86_64 Re-entrant Ring-3 User-Mode Entry & Clean Kernel Return
+ * int64_t usermode_enter(uint64_t entry_rip, uint64_t user_rsp, uint64_t *saved_rsp_slot);
+ * void    usermode_exit_to_kernel(int64_t exit_code, uint64_t saved_rsp);
  */
 .code64
-.section .bss
-.align 8
-.global g_umode_saved_rsp
-g_umode_saved_rsp:
-    .skip 8
-
 .section .text
 .global usermode_enter
 .type usermode_enter, @function
@@ -20,7 +14,7 @@ usermode_enter:
     pushq %r14
     pushq %r15
 
-    movq %rsp, g_umode_saved_rsp(%rip)
+    movq %rsp, (%rdx)
 
     /* Load Ring-3 user data segments */
     movw $0x1B, %ax
@@ -49,7 +43,7 @@ usermode_exit_to_kernel:
     movw %cx, %fs
     movw %cx, %gs
 
-    movq g_umode_saved_rsp(%rip), %rsp
+    movq %rsi, %rsp
     popq %r15
     popq %r14
     popq %r13

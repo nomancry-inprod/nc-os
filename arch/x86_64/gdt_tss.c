@@ -29,13 +29,23 @@ static uint64_t g_gdt[7] __attribute__((aligned(16)));
 static tss64_t  g_tss    __attribute__((aligned(16)));
 static uint8_t  g_tss_kstack[16384] __attribute__((aligned(16)));
 
+uint64_t tss_default_rsp0(void) {
+    return (uint64_t)(uintptr_t)&g_tss_kstack[sizeof(g_tss_kstack)];
+}
+
+void tss_set_rsp0(uint64_t rsp0) {
+    if (rsp0 != 0U) {
+        g_tss.rsp0 = rsp0;
+    }
+}
+
 void gdt_tss_init(void) {
     uint64_t tss_base  = (uint64_t)(uintptr_t)&g_tss;
     uint64_t tss_limit = (uint64_t)(sizeof(tss64_t) - 1U);
     gdt_ptr_t gdtr;
 
     kmemset(&g_tss, 0, sizeof(g_tss));
-    g_tss.rsp0       = (uint64_t)(uintptr_t)&g_tss_kstack[sizeof(g_tss_kstack)];
+    g_tss.rsp0       = tss_default_rsp0();
     g_tss.iomap_base = (uint16_t)sizeof(tss64_t);
 
     g_gdt[0] = 0x0000000000000000ULL; /* 0x00: Null */

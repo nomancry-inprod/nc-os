@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.10.0"
+#define NCOS_VERSION "0.11.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -142,12 +142,14 @@ bool  kheap_verify(void);
 void  kheap_get_stats(kheap_stats_t *out);
 
 /* ---- Per-Process 4-Level x86_64 VMM / CR3 Isolation (mm/vmm.c) ---- */
-#define VMM_USER_VADDR       0x40000000ULL
-#define VMM_USER_WINDOW_SIZE 16384ULL
-#define VMM_PTE_PRESENT      0x001ULL
-#define VMM_PTE_WRITABLE     0x002ULL
-#define VMM_PTE_USER         0x004ULL
-#define VMM_PTE_NX           (1ULL << 63)
+#define VMM_USER_VADDR        0x40000000ULL
+#define VMM_USER_WINDOW_SIZE  16384ULL
+#define VMM_USER_BRK_MAX_SIZE 65536ULL
+#define VMM_MAX_BASE_PAGES    4U
+#define VMM_PTE_PRESENT       0x001ULL
+#define VMM_PTE_WRITABLE      0x002ULL
+#define VMM_PTE_USER          0x004ULL
+#define VMM_PTE_NX            (1ULL << 63)
 
 typedef struct {
     uint64_t  cr3;
@@ -157,13 +159,23 @@ typedef struct {
     uint64_t *pt;
     uint64_t  user_vaddr;
     size_t    num_pages;
+    uint64_t  brk_base;
+    uint64_t  brk_curr;
+    uint64_t  brk_limit;
+    uint64_t  demand_pages;
+    bool      owns_base_pages;
+    void     *base_pages[VMM_MAX_BASE_PAGES];
 } vmm_space_t;
 
-bool vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out);
-void vmm_destroy_user_space(vmm_space_t *sp);
-bool vmm_translate(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_phys);
-bool vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags);
-bool vmm_is_user_range(uint64_t addr, size_t len, bool write_access);
+bool     vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out);
+bool     vmm_create_user_space_pages(void *const *phys_pages, size_t num_pages, bool take_ownership, vmm_space_t *out);
+uint64_t vmm_brk(vmm_space_t *sp, uint64_t new_brk);
+bool     vmm_handle_demand_pf(vmm_space_t *sp, uint64_t fault_vaddr, uint64_t err_code);
+void     vmm_destroy_user_space(vmm_space_t *sp);
+bool     vmm_translate(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_phys);
+bool     vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags);
+bool     vmm_is_user_range(uint64_t addr, size_t len, bool write_access);
+bool     vmm_is_user_range_space(const vmm_space_t *sp, uint64_t addr, size_t len, bool write_access);
 #ifndef NCOS_HOST_TEST
 uint64_t vmm_kernel_cr3(void);
 uint64_t vmm_read_cr3(void);
@@ -202,8 +214,13 @@ void     sched_on_pit_tick(void);
 void     sched_task_exit(void);
 uint32_t sched_current_pid(void);
 uint64_t sched_preempt_count(void);
-uint64_t sched_preempt_switches(void);
-void     sched_maybe_preempt(void);
+uint64_t     sched_preempt_switches(void);
+uint64_t     sched_ring3_preempt_switches(void);
+void         sched_maybe_preempt(void);
+void         sched_set_current_vmm(vmm_space_t *sp);
+vmm_space_t *sched_current_vmm(void);
+uint64_t    *sched_current_umode_rsp_slot(void);
+uint64_t     sched_current_umode_rsp(void);
 size_t   sched_list(task_info_t *out, size_t max_items);
 size_t   sched_active_count(void);
 
@@ -389,6 +406,7 @@ bool   ai_mem_load_disk(void);
 #define SYS_READ         8U
 #define SYS_WRITE        9U
 #define SYS_CLOSE        10U
+#define SYS_BRK          11U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U
@@ -416,15 +434,20 @@ uint64_t sys_call1(uint64_t num, uint64_t arg0);
 /* ---- Ring-3 GDT/TSS, User-Mode & ELF64 Loader ---- */
 uint64_t elf_user_arena_base(void);
 bool     elf64_load_into_arena(const uint8_t *img, size_t img_len, uint64_t *out_entry);
+bool     elf64_load_into_pages(const uint8_t *img, size_t img_len, void *const *pages, size_t num_pages, uint64_t *out_entry);
 size_t   elf64_build_ring3_demo(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_probe(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_fault(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_fsio(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_brk(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_spin(uint8_t *out_buf, size_t cap, uint32_t exit_code);
 
 #ifndef NCOS_HOST_TEST
-void    gdt_tss_init(void);
-int64_t usermode_enter(uint64_t entry_rip, uint64_t user_rsp);
-void    usermode_exit_to_kernel(int64_t exit_code);
+void     gdt_tss_init(void);
+uint64_t tss_default_rsp0(void);
+void     tss_set_rsp0(uint64_t rsp0);
+int64_t  usermode_enter(uint64_t entry_rip, uint64_t user_rsp, uint64_t *saved_rsp_slot);
+void     usermode_exit_to_kernel(int64_t exit_code, uint64_t saved_rsp);
 
 /* ---- VirtIO-Net PCI Driver (drivers/virtio_net.c) ---- */
 bool virtio_net_init(void);
