@@ -38,6 +38,7 @@ DECL_ISR(32) DECL_ISR(33) DECL_ISR(34) DECL_ISR(35)
 DECL_ISR(36) DECL_ISR(37) DECL_ISR(38) DECL_ISR(39)
 DECL_ISR(40) DECL_ISR(41) DECL_ISR(42) DECL_ISR(43)
 DECL_ISR(44) DECL_ISR(45) DECL_ISR(46) DECL_ISR(47)
+DECL_ISR(128)
 #undef DECL_ISR
 
 static void idt_set_gate(uint8_t vec, void (*handler)(void), uint8_t flags) {
@@ -104,6 +105,7 @@ void idt_init(void) {
     SET_GATE(36); SET_GATE(37); SET_GATE(38); SET_GATE(39);
     SET_GATE(40); SET_GATE(41); SET_GATE(42); SET_GATE(43);
     SET_GATE(44); SET_GATE(45); SET_GATE(46); SET_GATE(47);
+    SET_GATE(128);
 #undef SET_GATE
 
     idtr.limit = (uint16_t)(sizeof(idt_table) - 1U);
@@ -113,6 +115,10 @@ void idt_init(void) {
 
 void isr_dispatch(isr_frame_t *frame) {
     if (!frame) {
+        return;
+    }
+    if (frame->vector == 128U) {
+        frame->rax = syscall_dispatch(frame->rax, frame->rdi, frame->rsi, frame->rdx);
         return;
     }
     if (frame->vector >= 32U && frame->vector < 48U) {

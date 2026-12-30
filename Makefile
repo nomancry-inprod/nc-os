@@ -27,6 +27,7 @@ C_SRCS := \
 	kernel/vga.c \
 	kernel/console.c \
 	kernel/ipc.c \
+	kernel/syscall.c \
 	arch/x86_64/idt.c \
 	arch/x86_64/pit.c \
 	arch/x86_64/kbd.c \
@@ -37,8 +38,10 @@ C_SRCS := \
 	mm/kheap.c \
 	sched/sched.c \
 	fs/ramfs.c \
+	fs/ncfs.c \
 	ai/neuro_core.c \
 	ai/tiny_attn.c \
+	ai/vec_mem.c \
 	shell/shell.c \
 	kernel/selftest.c \
 	kernel/kernel_main.c
@@ -99,8 +102,10 @@ test-host:
 		mm/pmm.c \
 		mm/kheap.c \
 		fs/ramfs.c \
+		fs/ncfs.c \
 		ai/neuro_core.c \
 		ai/tiny_attn.c \
+		ai/vec_mem.c \
 		-o $(HOST_TEST_BIN)
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

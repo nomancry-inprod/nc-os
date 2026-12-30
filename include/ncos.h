@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.2.0"
+#define NCOS_VERSION "0.3.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -277,6 +277,55 @@ typedef struct {
 
 void ai_attn_init(void);
 bool ai_attn_forward(const char *sentence, ai_attn_result_t *out);
+
+
+/* ---- Persistent Disk Filesystem (NCFS: fs/ncfs.c) ---- */
+#define NCFS_MAX_FILES 16U
+#define NCFS_NAME_MAX  32U
+
+typedef struct {
+    bool (*read_sector)(uint64_t sector, uint8_t out_buf[512]);
+    bool (*write_sector)(uint64_t sector, const uint8_t in_buf[512]);
+} ncfs_blk_ops_t;
+
+typedef struct {
+    char   name[NCFS_NAME_MAX];
+    size_t size;
+} ncfs_stat_t;
+
+void   ncfs_bind_ops(ncfs_blk_ops_t ops);
+bool   ncfs_mount(void);
+bool   ncfs_format(void);
+bool   ncfs_is_mounted(void);
+bool   ncfs_write(const char *name, const uint8_t *data, size_t len);
+bool   ncfs_read(const char *name, uint8_t *out_buf, size_t out_cap, size_t *out_len);
+bool   ncfs_delete(const char *name);
+size_t ncfs_list(ncfs_stat_t *out, size_t max_items);
+
+/* ---- Bare-Metal Q16.16 Associative Vector Memory (ai/vec_mem.c) ---- */
+#define AI_MEM_MAX_ITEMS 24U
+#define AI_MEM_TEXT_MAX  96U
+
+typedef struct {
+    int32_t score_q16;
+    char    text[AI_MEM_TEXT_MAX];
+} ai_mem_hit_t;
+
+void   ai_mem_init(void);
+bool   ai_mem_remember(const char *fact);
+bool   ai_mem_recall(const char *query, ai_mem_hit_t *out);
+size_t ai_mem_count(void);
+
+/* ---- Software Interrupt int 0x80 Syscalls (kernel/syscall.c) ---- */
+#define SYS_UPTIME       1U
+#define SYS_GETPID       2U
+#define SYS_ACTIVE_TASKS 3U
+#define SYS_AI_REMEMBER  4U
+
+#ifndef NCOS_HOST_TEST
+uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t arg2);
+uint64_t sys_call1(uint64_t num, uint64_t arg0);
+#endif
 
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST

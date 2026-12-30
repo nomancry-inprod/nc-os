@@ -53,10 +53,12 @@ static void cmd_help(void) {
     kputs("  ipc <send|recv|stats>      - Kernel IPC mailbox bus\n");
     kputs("  ls | cat | write | rm      - In-memory RamFS operations\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
+    kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
     kputs("  ai attn <sentence>         - Run Q16.16 Self-Attention over tokens\n");
+    kputs("  ai remember|recall <text>  - Q16.16 vector associative memory (RAG)\n");
     kputs("  ai reflex                  - Deterministic EWMA reflex telemetry\n");
     kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
 }
@@ -288,6 +290,79 @@ static void cmd_disk(const char *args) {
     }
 }
 
+
+static void cmd_ncfs(const char *args) {
+    char sub[16];
+    size_t slen = next_token(args, sub, sizeof(sub));
+    const char *rest = skip_spaces(args + slen);
+
+    if (kstrcmp(sub, "format") == 0) {
+        if (ncfs_format()) {
+            kputs("[ncfs] formatted & mounted persistent filesystem on VirtIO disk\n");
+        } else {
+            kputs("[error] ncfs format failed (no disk attached)\n");
+        }
+    } else if (kstrcmp(sub, "ls") == 0) {
+        ncfs_stat_t items[NCFS_MAX_FILES];
+        size_t n = ncfs_list(items, NCFS_MAX_FILES);
+        size_t i;
+        if (!ncfs_is_mounted()) {
+            kputs("[ncfs] not mounted (run 'ncfs format')\n");
+            return;
+        }
+        for (i = 0; i < n; i++) {
+            kputs("[NCFS] ");
+            kputs(items[i].name);
+            kputs(" (");
+            kprint_u64(items[i].size);
+            kputs(" bytes)\n");
+        }
+    } else if (kstrcmp(sub, "write") == 0) {
+        char name[NCFS_NAME_MAX];
+        size_t nlen = next_token(rest, name, sizeof(name));
+        const char *text = skip_spaces(rest + nlen);
+        if (name[0] == '\0' || *text == '\0') {
+            kputs("[error] usage: ncfs write <name> <text>\n");
+            return;
+        }
+        if (ncfs_write(name, (const uint8_t *)text, kstrlen(text))) {
+            kputs("[ncfs] persisted ");
+            kprint_u64(kstrlen(text));
+            kputs(" bytes to ");
+            kputs(name);
+            kputs("\n");
+        } else {
+            kputs("[error] ncfs write failed\n");
+        }
+    } else if (kstrcmp(sub, "cat") == 0) {
+        char name[NCFS_NAME_MAX];
+        uint8_t buf[512];
+        size_t len = 0;
+        next_token(rest, name, sizeof(name));
+        if (!ncfs_read(name, buf, sizeof(buf) - 1U, &len)) {
+            kputs("[error] ncfs read failed or CRC32 mismatch\n");
+            return;
+        }
+        buf[len] = '\0';
+        kputs((const char *)buf);
+        if (len == 0U || buf[len - 1U] != '\n') {
+            kputs("\n");
+        }
+    } else if (kstrcmp(sub, "rm") == 0) {
+        char name[NCFS_NAME_MAX];
+        next_token(rest, name, sizeof(name));
+        if (ncfs_delete(name)) {
+            kputs("[ncfs] deleted ");
+            kputs(name);
+            kputs("\n");
+        } else {
+            kputs("[error] ncfs delete failed\n");
+        }
+    } else {
+        kputs("[error] usage: ncfs <format|ls|write|cat|rm>\n");
+    }
+}
+
 static void cmd_ai_save(void) {
     size_t need = ai_serialize_size();
     size_t nsec = (need + 511U) / 512U;
@@ -501,6 +576,8 @@ static void execute_line(const char *line) {
         cmd_ipc(p);
     } else if (kstrcmp(cmd, "disk") == 0) {
         cmd_disk(p);
+    } else if (kstrcmp(cmd, "ncfs") == 0) {
+        cmd_ncfs(p);
     } else if (kstrcmp(cmd, "spawn") == 0) {
         char name[SCHED_NAME_MAX];
         if (*p == '\0') {
@@ -597,6 +674,25 @@ static void execute_line(const char *line) {
             cmd_ai_load();
         } else if (kstrcmp(sub, "attn") == 0) {
             cmd_ai_attn(rest);
+        } else if (kstrcmp(sub, "remember") == 0) {
+            if (ai_mem_remember(rest)) {
+                kputs("[ai-mem] stored fact (count=");
+                kprint_u64(ai_mem_count());
+                kputs(")\n");
+            } else {
+                kputs("[error] ai remember failed\n");
+            }
+        } else if (kstrcmp(sub, "recall") == 0) {
+            ai_mem_hit_t hit;
+            if (ai_mem_recall(rest, &hit)) {
+                kputs("[ai-mem] score=");
+                kprint_q16(hit.score_q16);
+                kputs(" fact=");
+                kputs(hit.text);
+                kputs("\n");
+            } else {
+                kputs("[ai-mem] no match found\n");
+            }
         } else if (kstrcmp(sub, "train") == 0) {
             char iname[32];
             size_t ilen = next_token(rest, iname, sizeof(iname));

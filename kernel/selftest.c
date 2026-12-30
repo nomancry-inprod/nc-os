@@ -21,7 +21,7 @@ static void selftest_dummy_task(void *arg) {
 bool kernel_run_selftest(void) {
     bool all_ok = true;
 
-    kputs("[selftest] running NC-OS v0.2.0 bare-metal verification suite...\n");
+    kputs("[selftest] running NC-OS v0.3.0 bare-metal verification suite...\n");
 
     /* 1. PMM 4 KiB page allocator + negative guards */
     {
@@ -111,6 +111,19 @@ bool kernel_run_selftest(void) {
         }
         all_ok &= check_case("sched spawn & real x86_64 ctx_switch", pid > 0 && ran > 0U);
         all_ok &= check_case("sched NEG: reject kill PID 0", !sched_kill(0U));
+    }
+
+
+    /* 8. Real x86_64 int 0x80 syscall gate + vector RAG memory */
+    {
+        ai_mem_hit_t hit;
+        uint64_t pid_sys = sys_call1(SYS_GETPID, 0U);
+        uint64_t bad_sys = sys_call1(999U, 0U);
+        all_ok &= check_case("syscall int 0x80 SYS_GETPID == 0", pid_sys == 0U);
+        all_ok &= check_case("syscall NEG: invalid syscall returns UINT64_MAX", bad_sys == UINT64_MAX);
+        all_ok &= check_case("ai_mem remember & recall via Q16 vector store",
+                             sys_call1(SYS_AI_REMEMBER, (uint64_t)(uintptr_t)"virtio disk stores persistent weights") == 1U &&
+                             ai_mem_recall("persistent weights disk", &hit));
     }
 
     return all_ok;

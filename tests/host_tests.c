@@ -184,6 +184,54 @@ static void test_q16_ai_and_persistence(void) {
     assert(rfx.level == REFLEX_CRITICAL);
 }
 
+
+static uint8_t g_mock_disk[256][512];
+static bool mock_read(uint64_t sec, uint8_t out[512]) {
+    if (sec >= 256U) return false;
+    kmemcpy(out, g_mock_disk[sec], 512U);
+    return true;
+}
+static bool mock_write(uint64_t sec, const uint8_t in[512]) {
+    if (sec >= 256U) return false;
+    kmemcpy(g_mock_disk[sec], in, 512U);
+    return true;
+}
+
+static void test_ncfs_and_vec_mem(void) {
+    ncfs_blk_ops_t ops;
+    uint8_t buf[64];
+    size_t len = 0;
+    ai_mem_hit_t hit;
+
+    kmemset(g_mock_disk, 0, sizeof(g_mock_disk));
+    ops.read_sector  = mock_read;
+    ops.write_sector = mock_write;
+    ncfs_bind_ops(ops);
+
+    assert(!ncfs_mount()); /* Negative: unformatted disk */
+    assert(ncfs_format());
+    assert(ncfs_write("cfg.ini", (const uint8_t *)"mode=auto", 9U));
+    assert(!ncfs_write("../evil", (const uint8_t *)"x", 1U)); /* Negative: traversal */
+
+    /* Simulate cold reboot remount */
+    ncfs_bind_ops(ops);
+    assert(ncfs_mount());
+    assert(ncfs_read("cfg.ini", buf, sizeof(buf), &len));
+    assert(len == 9U && kmemcmp(buf, "mode=auto", 9U) == 0);
+
+    /* Negative: corrupt data sector -> CRC32 must detect bit-rot */
+    g_mock_disk[68][0] ^= 0xFFU;
+    assert(!ncfs_read("cfg.ini", buf, sizeof(buf), &len));
+
+    /* Vector associative memory (RAG) */
+    ai_mem_init();
+    assert(ai_mem_remember("ncos runs bare metal x86_64 kernel"));
+    assert(ai_mem_remember("virtio block driver persists neural weights"));
+    assert(!ai_mem_remember(""));
+    assert(ai_mem_recall("persists neural weights", &hit));
+    assert(kstrcmp(hit.text, "virtio block driver persists neural weights") == 0);
+}
+
 int main(void) {
     test_kstring_and_crc32();
     test_pmm();
@@ -191,6 +239,7 @@ int main(void) {
     test_ipc();
     test_ramfs();
     test_q16_ai_and_persistence();
+    test_ncfs_and_vec_mem();
     printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, CRC32, Q16 MLP, Self-Attention)\n");
     return 0;
 }

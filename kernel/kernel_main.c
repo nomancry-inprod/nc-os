@@ -51,9 +51,16 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     kputs("[init] RamFS virtual filesystem mounted\n");
 
     if (virtio_blk_init()) {
+        ncfs_blk_ops_t ops;
+        ops.read_sector  = virtio_blk_read_sector;
+        ops.write_sector = virtio_blk_write_sector;
+        ncfs_bind_ops(ops);
         kputs("[init] VirtIO-Blk PCI disk ready (sectors=");
         kprint_u64(virtio_blk_capacity_sectors());
         kputs(")\n");
+        if (ncfs_mount()) {
+            kputs("[init] NCFS persistent filesystem auto-mounted (CRC32 OK)\n");
+        }
     } else {
         kputs("[init] VirtIO-Blk PCI disk not attached (RAM-only mode)\n");
     }
@@ -65,6 +72,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
 
     ai_init();
     ai_attn_init();
+    ai_mem_init();
     kputs("[init] NC-MLP-Q16 + Q16 Self-Attention + EWMA reflex engine ready\n");
 
     cpu_sti();

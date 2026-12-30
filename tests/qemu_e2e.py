@@ -80,12 +80,12 @@ def main():
     proc = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.2.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.3.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.2.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.3.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.2.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.3.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -128,6 +128,16 @@ def main():
         assert "CRC32 protected) to VirtIO disk" in out, out
         print("[E2E Boot 1] Trained 'hypervisor_guard' & saved CRC32 weights to VirtIO disk!")
 
+        out = send_cmd(proc, "ncfs format")
+        assert "formatted & mounted persistent filesystem" in out, out
+        out = send_cmd(proc, "ncfs write config.txt ai_mode=autonomous")
+        assert "persisted 18 bytes to config.txt" in out, out
+        out = send_cmd(proc, "ai remember ncos uses int 0x80 syscalls")
+        assert "[ai-mem] stored fact" in out, out
+        out = send_cmd(proc, "ai recall int 0x80 syscalls")
+        assert "ncos uses int 0x80 syscalls" in out, out
+        print("[E2E Boot 1] NCFS format/write + Q16 Vector RAG remember/recall OK")
+
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 1: {rc}"
@@ -138,12 +148,16 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.2.0" in boot_out, boot_out
+        assert "NC-OS v0.3.0" in boot_out, boot_out
+        assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
         out = send_cmd(proc2, "disk read 2")
         assert "HelloVirtIOSector2" in out, out
         print("[E2E Boot 2] Raw disk sector 2 persisted across cold reboot!")
+        out = send_cmd(proc2, "ncfs cat config.txt")
+        assert "ai_mode=autonomous" in out, out
+        print("[E2E Boot 2] NCFS auto-mounted & persisted config.txt across cold reboot!")
 
         out = send_cmd(proc2, "ai load")
         assert "loaded & verified AI weights from VirtIO disk (CRC32 OK)" in out, out
@@ -157,7 +171,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.2.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.3.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):

@@ -70,6 +70,9 @@ ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
 
+/* Syscall software interrupt int 0x80 */
+ISR_NOERR 128
+
 isr_common_stub:
     pushq %rax
     pushq %rbx
