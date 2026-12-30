@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.4.0"
+#define NCOS_VERSION "0.5.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -354,15 +354,34 @@ void virtio_net_get_mac(uint8_t out_mac[6]);
 void virtio_net_get_counts(uint64_t *out_tx, uint64_t *out_rx);
 bool virtio_net_send(const uint8_t *frame, size_t len);
 bool virtio_net_poll_recv(uint8_t *out_frame, size_t cap, size_t *out_len);
-bool net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms);
+bool     net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms);
+void     net_rpc_poll_once(void);
+uint64_t net_rpc_handled_count(void);
 #endif
 
-/* ---- Bare-Metal Ethernet/ARP/IPv4/ICMP Stack (net/net.c) ---- */
+/* ---- Bare-Metal Ethernet/ARP/IPv4/ICMP/UDP + AI-RPC Stack (net/net.c) ---- */
+#define NET_RPC_PORT        9000U
+#define NET_UDP_PAYLOAD_MAX 256U
+
+typedef struct {
+    uint8_t  src_mac[6];
+    uint8_t  src_ip[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint8_t  payload[NET_UDP_PAYLOAD_MAX];
+    size_t   payload_len;
+} net_udp_packet_t;
+
 uint16_t net_checksum16(const uint8_t *data, size_t len);
 size_t   net_build_arp_request(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t src_ip[4], const uint8_t target_ip[4]);
 bool     net_parse_arp_reply(const uint8_t *frame, size_t len, const uint8_t expected_ip[4], uint8_t out_mac[6]);
+bool     net_is_arp_request_for(const uint8_t *frame, size_t len, const uint8_t my_ip[4], uint8_t out_sender_mac[6], uint8_t out_sender_ip[4]);
+size_t   net_build_arp_reply(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t src_ip[4], const uint8_t dst_mac[6], const uint8_t dst_ip[4]);
 size_t   net_build_icmp_echo(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t dst_mac[6], const uint8_t src_ip[4], const uint8_t dst_ip[4], uint16_t id, uint16_t seq);
 bool     net_parse_icmp_reply(const uint8_t *frame, size_t len, uint16_t expected_id, uint16_t expected_seq);
+size_t   net_build_udp(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t dst_mac[6], const uint8_t src_ip[4], const uint8_t dst_ip[4], uint16_t src_port, uint16_t dst_port, const uint8_t *payload, size_t payload_len);
+bool     net_parse_udp(const uint8_t *frame, size_t len, const uint8_t expected_dst_ip[4], uint16_t expected_dst_port, net_udp_packet_t *out);
+size_t   net_rpc_handle_command(const char *req, char *resp, size_t resp_cap);
 
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST

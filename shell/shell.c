@@ -72,7 +72,7 @@ static void cmd_help(void) {
     kputs("  ls | cat | write | rm      - In-memory RamFS operations\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
-    kputs("  net <info|ping>            - VirtIO-Net PCI NIC + ARP/ICMP ping 10.0.2.2\n");
+    kputs("  net <info|ping|rpc>        - VirtIO-Net NIC, ICMP ping & UDP:9000 AI-RPC\n");
     kputs("  ring3                      - Load ELF64 & execute in hardware Ring-3 (CPL=3)\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
@@ -381,8 +381,18 @@ static void cmd_net(const char *args) {
         } else {
             kputs("[error] ping 10.0.2.2 timed out\n");
         }
+    } else if (kstrcmp(sub, "rpc") == 0) {
+        if (!virtio_net_ready()) {
+            kputs("[net-rpc] VirtIO-Net not attached\n");
+            return;
+        }
+        kputs("[net-rpc] UDP port=");
+        kprint_u64(NET_RPC_PORT);
+        kputs(" ip=10.0.2.15 handled=");
+        kprint_u64(net_rpc_handled_count());
+        kputs(" cmds=PING|ASK|RECALL|REMEMBER|ATTN|STATUS\n");
     } else {
-        kputs("[error] usage: net <info|ping>\n");
+        kputs("[error] usage: net <info|ping|rpc>\n");
     }
 }
 

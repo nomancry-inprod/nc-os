@@ -13,6 +13,14 @@ static void ai_watchdog_task(void *arg) {
     }
 }
 
+static void net_rpc_daemon_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        net_rpc_poll_once();
+        sched_yield();
+    }
+}
+
 void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     char motd[RAMFS_MAX_CONTENT];
     size_t motd_len = 0;
@@ -87,6 +95,10 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
         kputs("[init] AI vector RAG memory auto-loaded (");
         kprint_u64(ai_mem_count());
         kputs(" facts, CRC32 OK)\n");
+    }
+
+    if (virtio_net_ready() && sched_spawn("net_rpc_daemon", net_rpc_daemon_task, NULL, 6U) > 0) {
+        kputs("[init] Bare-metal UDP AI-RPC daemon listening on 10.0.2.15:9000\n");
     }
 
     cpu_sti();

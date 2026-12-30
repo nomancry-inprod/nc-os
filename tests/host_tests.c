@@ -291,6 +291,62 @@ static void test_elf64_and_net(void) {
     pkt[34] = 0U; /* Flip to Echo Reply */
     assert(net_parse_icmp_reply(pkt, plen, 0x4E43U, 7U));
     assert(!net_parse_icmp_reply(pkt, 20U, 0x4E43U, 7U)); /* Negative: truncated */
+
+    /* ARP responder + UDP build/parse (positive + negative) */
+    {
+        uint8_t s_mac[6];
+        uint8_t s_ip[4];
+        uint8_t rep[64];
+        uint8_t ubuf[256];
+        net_udp_packet_t upkt;
+        char rpc_resp[256];
+        size_t rlen;
+
+        plen = net_build_arp_request(pkt, sizeof(pkt), mac_b, ip_b, ip_a);
+        assert(plen == 42U);
+        assert(net_is_arp_request_for(pkt, plen, ip_a, s_mac, s_ip));
+        assert(kmemcmp(s_mac, mac_b, 6U) == 0 && kmemcmp(s_ip, ip_b, 4U) == 0);
+        assert(!net_is_arp_request_for(pkt, plen, ip_b, s_mac, s_ip));
+
+        rlen = net_build_arp_reply(rep, sizeof(rep), mac_a, ip_a, s_mac, s_ip);
+        assert(rlen == 42U);
+        assert(net_parse_arp_reply(rep, rlen, ip_a, parsed_mac));
+        assert(kmemcmp(parsed_mac, mac_a, 6U) == 0);
+
+        plen = net_build_udp(ubuf, sizeof(ubuf), mac_b, mac_a, ip_b, ip_a,
+                             54321U, NET_RPC_PORT, (const uint8_t *)"PING", 4U);
+        assert(plen == 46U);
+        assert(net_parse_udp(ubuf, plen, ip_a, NET_RPC_PORT, &upkt));
+        assert(upkt.src_port == 54321U && upkt.payload_len == 4U);
+        assert(kstrcmp((const char *)upkt.payload, "PING") == 0);
+
+        /* Negative UDP checks: wrong port, wrong IP, truncated frame */
+        assert(!net_parse_udp(ubuf, plen, ip_a, 9001U, &upkt));
+        assert(!net_parse_udp(ubuf, plen, ip_b, NET_RPC_PORT, &upkt));
+        assert(!net_parse_udp(ubuf, 40U, ip_a, NET_RPC_PORT, &upkt));
+
+        /* AI-RPC command handler checks */
+        assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.5.0", 17U) == 0);
+
+        assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
+
+        assert(net_rpc_handle_command("REMEMBER udp rpc test fact", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "STORED count=", 13U) == 0);
+
+        assert(net_rpc_handle_command("RECALL udp rpc test", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "FACT=udp rpc test fact", 22U) == 0);
+
+        assert(net_rpc_handle_command("ATTN bare metal kernel", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "TOP_FOCUS=", 10U) == 0);
+
+        assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.5.0", 12U) == 0);
+
+        assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
+    }
 }
 
 int main(void) {
@@ -302,6 +358,6 @@ int main(void) {
     test_q16_ai_and_persistence();
     test_ncfs_and_vec_mem();
     test_elf64_and_net();
-    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, CRC32, Q16 MLP, Self-Attention)\n");
+    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, NCFS, CRC32, Q16 MLP, Self-Attention, RAG, ELF64, ARP/ICMP/UDP AI-RPC)\n");
     return 0;
 }

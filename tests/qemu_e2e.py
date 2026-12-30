@@ -4,6 +4,7 @@ import os
 import select
 import subprocess
 import sys
+import socket
 import time
 
 
@@ -37,12 +38,37 @@ def send_cmd(proc, cmd, wait_prompt=True, timeout=10.0):
     return ""
 
 
-def start_qemu(iso_path, disk_path):
+def pick_free_udp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def udp_rpc(port, message, retries=5, timeout=1.5):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        for _ in range(retries):
+            sock.sendto(message.encode("ascii"), ("127.0.0.1", port))
+            try:
+                data, _ = sock.recvfrom(1024)
+                return data.decode("ascii", errors="replace").strip()
+            except socket.timeout:
+                continue
+        raise TimeoutError(f"UDP AI-RPC timeout for {message!r} on 127.0.0.1:{port}")
+    finally:
+        sock.close()
+
+
+def start_qemu(iso_path, disk_path, udp_port=None):
+    netdev = f"user,id=n0,hostfwd=udp:127.0.0.1:{udp_port}-:9000" if udp_port else "user,id=n0"
     cmd = [
         "qemu-system-x86_64",
         "-cdrom", iso_path,
         "-drive", f"file={disk_path},if=virtio,format=raw",
-        "-netdev", "user,id=n0",
+        "-netdev", netdev,
         "-device", "virtio-net-pci,netdev=n0",
         "-m", "128M",
         "-nographic",
@@ -79,16 +105,17 @@ def main():
         f.write(b"\x00" * (1024 * 1024))
 
     # ================= BOOT 1: Full Subsystem + VirtIO Write + AI Train & Save =================
-    proc = start_qemu(iso_path, disk_path)
+    udp_port = pick_free_udp_port()
+    proc = start_qemu(iso_path, disk_path, udp_port=udp_port)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.4.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.5.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.4.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.5.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.4.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.5.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -152,6 +179,24 @@ def main():
         assert "[net] ICMP Echo Reply from 10.0.2.2" in out, out
         print("[E2E Boot 1] VirtIO-Net ARP + ICMP Echo Reply from 10.0.2.2 OK!")
 
+        # Live external host -> QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS UDP:9000 AI-RPC!
+        r = udp_rpc(udp_port, "PING")
+        assert r == "PONG NC-OS v0.5.0", r
+        r = udp_rpc(udp_port, "ASK check memory and heap")
+        assert r.startswith("INTENT=MEM_DIAG"), r
+        r = udp_rpc(udp_port, "REMEMBER remote udp rpc works over virtio net")
+        assert r.startswith("STORED count=3"), r
+        r = udp_rpc(udp_port, "RECALL remote udp rpc")
+        assert r == "FACT=remote udp rpc works over virtio net", r
+        r = udp_rpc(udp_port, "ATTN bare metal neural kernel")
+        assert r.startswith("TOP_FOCUS="), r
+        r = udp_rpc(udp_port, "STATUS")
+        assert "NC-OS v0.5.0" in r and "RAG_FACTS=3" in r, r
+
+        out = send_cmd(proc, "net rpc")
+        assert "UDP port=9000 ip=10.0.2.15 handled=6" in out, out
+        print(f"[E2E Boot 1] Live External UDP AI-RPC over 127.0.0.1:{udp_port}->10.0.2.15:9000 (6/6 RPCs OK)!")
+
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 1: {rc}"
@@ -162,7 +207,7 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.4.0" in boot_out, boot_out
+        assert "NC-OS v0.5.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
@@ -173,10 +218,12 @@ def main():
         assert "ai_mode=autonomous" in out, out
         print("[E2E Boot 2] NCFS auto-mounted & persisted config.txt across cold reboot!")
 
-        assert "[init] AI vector RAG memory auto-loaded (2 facts, CRC32 OK)" in boot_out, boot_out
+        assert "[init] AI vector RAG memory auto-loaded (3 facts, CRC32 OK)" in boot_out, boot_out
         out = send_cmd(proc2, "ai recall int 0x80 syscalls")
         assert "ncos uses int 0x80 syscalls" in out, out
-        print("[E2E Boot 2] Persisted AI vector RAG memory auto-loaded across cold reboot!")
+        out = send_cmd(proc2, "ai recall remote udp rpc")
+        assert "remote udp rpc works over virtio net" in out, out
+        print("[E2E Boot 2] Persisted AI vector RAG memory (incl. remote UDP fact!) auto-loaded across cold reboot!")
 
         out = send_cmd(proc2, "write quick.txt relative_path_ok")
         assert "[ramfs] wrote 16 bytes to /quick.txt" in out, out
@@ -198,7 +245,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.4.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.5.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):
