@@ -283,12 +283,37 @@ static void test_elf64_and_net(void) {
     elen = elf64_build_ring3_demo(elf, sizeof(elf));
     assert(elen > 120U);
     assert(elf64_load_into_arena(elf, elen, &entry));
-    assert(entry == elf_user_arena_base());
+    assert(entry == VMM_USER_VADDR);
 
     /* Negative ELF64 tests: corrupt magic & truncated image */
     elf[0] = 0x00U;
     assert(!elf64_load_into_arena(elf, elen, &entry));
     assert(!elf64_load_into_arena(elf, 16U, &entry));
+
+    /* Second Ring-3 probe ELF64 binary */
+    elen = elf64_build_ring3_probe(elf, sizeof(elf));
+    assert(elen > 120U);
+    assert(elf64_load_into_arena(elf, elen, &entry));
+    assert(entry == VMM_USER_VADDR);
+
+    /* 2-Head Q16.16 Transformer Block positive + softmax-sum-to-1 + negative */
+    {
+        ai_xform_result_t xr;
+        size_t h;
+        size_t j;
+        assert(ai_transformer_forward("bare metal neural kernel", &xr));
+        assert(xr.num_tokens == 4U);
+        for (h = 0; h < ATTN_HEADS; h++) {
+            q16_t rsum = 0;
+            for (j = 0; j < xr.num_tokens; j++) {
+                assert(xr.head_weights_q16[h][0][j] > 0);
+                rsum = q16_add(rsum, xr.head_weights_q16[h][0][j]);
+            }
+            assert(rsum >= Q16_ONE - 655 && rsum <= Q16_ONE + 655);
+        }
+        assert(!ai_transformer_forward("", &xr));
+        assert(!ai_transformer_forward("   ", &xr));
+    }
 
     /* Network packet builders & parsers */
     plen = net_build_arp_request(pkt, sizeof(pkt), mac_a, ip_a, ip_b);
@@ -344,7 +369,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.6.0", 17U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.7.0", 17U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -357,9 +382,11 @@ static void test_elf64_and_net(void) {
 
         assert(net_rpc_handle_command("ATTN bare metal kernel", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "TOP_FOCUS=", 10U) == 0);
+        assert(net_rpc_handle_command("XFORM bare metal kernel", rpc_resp, sizeof(rpc_resp)) > 0U);
+        assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.6.0", 12U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.7.0", 12U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);

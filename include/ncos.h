@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.6.0"
+#define NCOS_VERSION "0.7.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -299,8 +299,19 @@ typedef struct {
     size_t  top_focus_idx;
 } ai_attn_result_t;
 
+#define ATTN_HEADS 2U
+
+typedef struct {
+    size_t  num_tokens;
+    char    tokens[ATTN_MAX_TOKENS][ATTN_TOK_LEN];
+    int32_t head_weights_q16[ATTN_HEADS][ATTN_MAX_TOKENS][ATTN_MAX_TOKENS];
+    size_t  head_focus_idx[ATTN_HEADS];
+    int32_t context_q16[ATTN_DIM];
+} ai_xform_result_t;
+
 void ai_attn_init(void);
 bool ai_attn_forward(const char *sentence, ai_attn_result_t *out);
+bool ai_transformer_forward(const char *sentence, ai_xform_result_t *out);
 
 
 /* ---- Persistent Disk Filesystem (NCFS: fs/ncfs.c) ---- */
@@ -365,6 +376,7 @@ uint64_t sys_call1(uint64_t num, uint64_t arg0);
 uint64_t elf_user_arena_base(void);
 bool     elf64_load_into_arena(const uint8_t *img, size_t img_len, uint64_t *out_entry);
 size_t   elf64_build_ring3_demo(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_probe(uint8_t *out_buf, size_t cap);
 
 #ifndef NCOS_HOST_TEST
 void    gdt_tss_init(void);

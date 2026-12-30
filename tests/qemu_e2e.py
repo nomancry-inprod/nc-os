@@ -109,13 +109,13 @@ def main():
     proc = start_qemu(iso_path, disk_path, udp_port=udp_port)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.6.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.7.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.6.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.7.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.6.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.7.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -151,6 +151,10 @@ def main():
         assert "[ai-attn] tokens=4" in out and "row0_softmax:" in out, out
         print("[E2E Boot 1] Bare-metal Q16.16 Self-Attention OK")
 
+        out = send_cmd(proc, "ai xform bare metal neural kernel")
+        assert "[ai-xform] heads=2 tokens=4" in out, out
+        print("[E2E Boot 1] Bare-metal 2-Head Q16.16 Transformer OK:", out.strip().splitlines()[-2])
+
         # Train a brand-new unseen phrase and persist weights to VirtIO disk
         out = send_cmd(proc, "ai train SECURITY_CHECK hypervisor_guard")
         assert "trained intent=SECURITY_CHECK" in out, out
@@ -167,6 +171,15 @@ def main():
         out = send_cmd(proc, "ai recall int 0x80 syscalls")
         assert "ncos uses int 0x80 syscalls" in out, out
         print("[E2E Boot 1] NCFS format/write + Q16 Vector RAG remember/recall OK")
+
+        out = send_cmd(proc, "mkbin probe probe.elf")
+        assert "[mkbin] installed ELF64 'probe'" in out and "NCFS:probe.elf" in out, out
+        out = send_cmd(proc, "exec probe.elf")
+        assert "[ring3-probe] loaded from NCFS disk" in out, out
+        assert "vaddr=0x40000000 exited cleanly with code=7" in out, out
+        out = send_cmd(proc, "exec config.txt")
+        assert "[error] invalid ELF64 binary: config.txt" in out, out
+        print("[E2E Boot 1] Disk-backed NCFS ELF64 exec (positive + invalid-ELF negative) OK!")
 
         out = send_cmd(proc, "ring3")
         assert "[ring3-elf] hello from Ring-3 user-mode via int 0x80!" in out, out
@@ -186,7 +199,7 @@ def main():
 
         # Live external host -> QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS UDP:9000 AI-RPC!
         r = udp_rpc(udp_port, "PING")
-        assert r == "PONG NC-OS v0.6.0", r
+        assert r == "PONG NC-OS v0.7.0", r
         r = udp_rpc(udp_port, "ASK check memory and heap")
         assert r.startswith("INTENT=MEM_DIAG"), r
         r = udp_rpc(udp_port, "REMEMBER remote udp rpc works over virtio net")
@@ -195,12 +208,14 @@ def main():
         assert r == "FACT=remote udp rpc works over virtio net", r
         r = udp_rpc(udp_port, "ATTN bare metal neural kernel")
         assert r.startswith("TOP_FOCUS="), r
+        r = udp_rpc(udp_port, "XFORM bare metal neural kernel")
+        assert r.startswith("HEADS=2 H0="), r
         r = udp_rpc(udp_port, "STATUS")
-        assert "NC-OS v0.6.0" in r and "RAG_FACTS=3" in r, r
+        assert "NC-OS v0.7.0" in r and "RAG_FACTS=3" in r, r
 
         out = send_cmd(proc, "net rpc")
-        assert "UDP port=9000 ip=10.0.2.15 handled=6" in out, out
-        print(f"[E2E Boot 1] Live External UDP AI-RPC over 127.0.0.1:{udp_port}->10.0.2.15:9000 (6/6 RPCs OK)!")
+        assert "UDP port=9000 ip=10.0.2.15 handled=7" in out, out
+        print(f"[E2E Boot 1] Live External UDP AI-RPC over 127.0.0.1:{udp_port}->10.0.2.15:9000 (7/7 RPCs OK)!")
 
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
@@ -212,7 +227,7 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.6.0" in boot_out, boot_out
+        assert "NC-OS v0.7.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
@@ -222,6 +237,10 @@ def main():
         out = send_cmd(proc2, "ncfs cat config.txt")
         assert "ai_mode=autonomous" in out, out
         print("[E2E Boot 2] NCFS auto-mounted & persisted config.txt across cold reboot!")
+        out = send_cmd(proc2, "exec probe.elf")
+        assert "[ring3-probe] loaded from NCFS disk" in out, out
+        assert "vaddr=0x40000000 exited cleanly with code=7" in out, out
+        print("[E2E Boot 2] Persisted Ring-3 ELF64 'probe.elf' executed directly from NCFS disk after cold reboot!")
 
         assert "[init] AI vector RAG memory auto-loaded (3 facts, CRC32 OK)" in boot_out, boot_out
         out = send_cmd(proc2, "ai recall int 0x80 syscalls")
@@ -250,7 +269,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.6.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.7.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):

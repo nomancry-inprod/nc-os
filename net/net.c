@@ -422,6 +422,22 @@ size_t net_rpc_handle_command(const char *req, char *resp, size_t resp_cap) {
         return append_str(resp, resp_cap, 0U, "ERR remember failed\n");
     }
 
+    if (kstrncmp(p, "XFORM ", 6U) == 0) {
+        ai_xform_result_t xr;
+        const char *sent = rpc_skip_ws(p + 6U);
+        if (ai_transformer_forward(sent, &xr)) {
+            pos = append_str(resp, resp_cap, pos, "HEADS=2 H0=");
+            pos = append_str(resp, resp_cap, pos, xr.tokens[xr.head_focus_idx[0]]);
+            pos = append_str(resp, resp_cap, pos, " H1=");
+            pos = append_str(resp, resp_cap, pos, xr.tokens[xr.head_focus_idx[1]]);
+            pos = append_str(resp, resp_cap, pos, " TOKENS=");
+            pos = append_u64(resp, resp_cap, pos, (uint64_t)xr.num_tokens);
+            pos = append_str(resp, resp_cap, pos, "\n");
+            return pos;
+        }
+        return append_str(resp, resp_cap, 0U, "ERR xform failed\n");
+    }
+
     if (kstrncmp(p, "ATTN ", 5U) == 0) {
         ai_attn_result_t ar;
         const char *sent = rpc_skip_ws(p + 5U);
@@ -454,7 +470,7 @@ size_t net_rpc_handle_command(const char *req, char *resp, size_t resp_cap) {
         return pos;
     }
 
-    return append_str(resp, resp_cap, 0U, "ERR unknown command (use PING|ASK|RECALL|REMEMBER|ATTN|STATUS)\n");
+    return append_str(resp, resp_cap, 0U, "ERR unknown command (use PING|ASK|RECALL|REMEMBER|ATTN|XFORM|STATUS)\n");
 }
 
 #ifndef NCOS_HOST_TEST

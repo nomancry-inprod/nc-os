@@ -75,10 +75,12 @@ static void cmd_help(void) {
     kputs("  net <info|ping|rpc>        - VirtIO-Net NIC, ICMP ping & UDP:9000 AI-RPC\n");
     kputs("  ring3                      - Load ELF64 in isolated CR3 & run Ring-3 (CPL=3)\n");
     kputs("  preempt                    - Prove hardware IRQ0 preemption of non-yielding hog\n");
+    kputs("  mkbin <hello|probe> <file> - Install Ring-3 ELF64 binary onto NCFS disk\n");
+    kputs("  exec <file>                - Load & run Ring-3 ELF64 from NCFS in isolated CR3\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
-    kputs("  ai attn <sentence>         - Run Q16.16 Self-Attention over tokens\n");
+    kputs("  ai attn|xform <sentence>   - Run Q16.16 Self-Attention / 2-Head Transformer\n");
     kputs("  ai remember|recall <text>  - Q16.16 vector associative memory (RAG)\n");
     kputs("  ai reflex                  - Deterministic EWMA reflex telemetry\n");
     kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
@@ -392,6 +394,131 @@ static void cmd_ring3(void) {
     }
 }
 
+static void cmd_mkbin(const char *args) {
+    char kind[16];
+    char fname[NCFS_NAME_MAX];
+    size_t klen = next_token(args, kind, sizeof(kind));
+    const char *rest = skip_spaces(args + klen);
+    uint8_t elf_buf[512];
+    size_t elf_len = 0U;
+
+    next_token(rest, fname, sizeof(fname));
+    if (kind[0] == '\0' || fname[0] == '\0') {
+        kputs("[error] usage: mkbin <hello|probe> <ncfs_filename>\n");
+        return;
+    }
+    if (!ncfs_is_mounted()) {
+        kputs("[error] NCFS not mounted (run 'ncfs format' first)\n");
+        return;
+    }
+    if (kstrcmp(kind, "hello") == 0) {
+        elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(kind, "probe") == 0) {
+        elf_len = elf64_build_ring3_probe(elf_buf, sizeof(elf_buf));
+    } else {
+        kputs("[error] unknown binary kind (use hello or probe)\n");
+        return;
+    }
+    if (elf_len == 0U || !ncfs_write(fname, elf_buf, elf_len)) {
+        kputs("[error] failed to write ELF64 binary to NCFS\n");
+        return;
+    }
+    kputs("[mkbin] installed ELF64 '");
+    kputs(kind);
+    kputs("' (");
+    kprint_u64(elf_len);
+    kputs(" bytes) to NCFS:");
+    kputs(fname);
+    kputs("\n");
+}
+
+static void cmd_exec(const char *args) {
+    char fname[NCFS_NAME_MAX];
+    uint8_t *elf_buf;
+    size_t elf_len = 0U;
+    uint64_t entry = 0U;
+    vmm_space_t uspace;
+    uint64_t kcr3 = vmm_kernel_cr3();
+    uint64_t ucr3;
+    uint64_t user_rsp = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
+    int64_t rc;
+
+    next_token(args, fname, sizeof(fname));
+    if (fname[0] == '\0') {
+        kputs("[error] usage: exec <ncfs_filename>\n");
+        return;
+    }
+    if (!ncfs_is_mounted()) {
+        kputs("[error] NCFS not mounted\n");
+        return;
+    }
+    elf_buf = (uint8_t *)kmalloc(4096U);
+    if (!elf_buf) {
+        kputs("[error] OOM allocating ELF buffer\n");
+        return;
+    }
+    if (!ncfs_read(fname, elf_buf, 4096U, &elf_len)) {
+        kfree(elf_buf);
+        kputs("[error] NCFS file not found or CRC32 corrupt: ");
+        kputs(fname);
+        kputs("\n");
+        return;
+    }
+    if (!elf64_load_into_arena(elf_buf, elf_len, &entry)) {
+        kfree(elf_buf);
+        kputs("[error] invalid ELF64 binary: ");
+        kputs(fname);
+        kputs("\n");
+        return;
+    }
+    kfree(elf_buf);
+
+    if (!vmm_create_user_space(elf_user_arena_base(), 16384U, &uspace)) {
+        kputs("[error] failed to allocate isolated CR3 address space\n");
+        return;
+    }
+    ucr3 = uspace.cr3;
+    vmm_write_cr3(ucr3);
+    rc = usermode_enter(entry, user_rsp);
+    vmm_write_cr3(kcr3);
+    vmm_destroy_user_space(&uspace);
+
+    kputs("[exec] ");
+    kputs(fname);
+    kputs(" cr3=");
+    kprint_hex(ucr3);
+    kputs(" vaddr=");
+    kprint_hex(entry);
+    kputs(" exited cleanly with code=");
+    kprint_i64(rc);
+    kputs("\n");
+}
+
+static void cmd_ai_xform(const char *sentence) {
+    ai_xform_result_t xr;
+    size_t d;
+    if (!sentence || *sentence == '\0') {
+        kputs("[error] usage: ai xform <sentence>\n");
+        return;
+    }
+    if (!ai_transformer_forward(sentence, &xr)) {
+        kputs("[error] ai_transformer_forward failed\n");
+        return;
+    }
+    kputs("[ai-xform] heads=2 tokens=");
+    kprint_u64(xr.num_tokens);
+    kputs(" h0='");
+    kputs(xr.tokens[xr.head_focus_idx[0]]);
+    kputs("' h1='");
+    kputs(xr.tokens[xr.head_focus_idx[1]]);
+    kputs("' ctx=[");
+    for (d = 0; d < 4U; d++) {
+        if (d > 0U) kputs(", ");
+        kprint_q16(xr.context_q16[d]);
+    }
+    kputs("]\n");
+}
+
 static void cmd_net(const char *args) {
     char sub[16];
     next_token(args, sub, sizeof(sub));
@@ -442,7 +569,7 @@ static void cmd_net(const char *args) {
         kprint_u64(NET_RPC_PORT);
         kputs(" ip=10.0.2.15 handled=");
         kprint_u64(net_rpc_handled_count());
-        kputs(" cmds=PING|ASK|RECALL|REMEMBER|ATTN|STATUS\n");
+        kputs(" cmds=PING|ASK|RECALL|REMEMBER|ATTN|XFORM|STATUS\n");
     } else {
         kputs("[error] usage: net <info|ping|rpc>\n");
     }
@@ -741,6 +868,10 @@ static void execute_line(const char *line) {
         cmd_ring3();
     } else if (kstrcmp(cmd, "preempt") == 0) {
         cmd_preempt_test();
+    } else if (kstrcmp(cmd, "mkbin") == 0) {
+        cmd_mkbin(p);
+    } else if (kstrcmp(cmd, "exec") == 0) {
+        cmd_exec(p);
     } else if (kstrcmp(cmd, "spawn") == 0) {
         char name[SCHED_NAME_MAX];
         if (*p == '\0') {
@@ -843,6 +974,8 @@ static void execute_line(const char *line) {
             cmd_ai_load();
         } else if (kstrcmp(sub, "attn") == 0) {
             cmd_ai_attn(rest);
+        } else if (kstrcmp(sub, "xform") == 0) {
+            cmd_ai_xform(rest);
         } else if (kstrcmp(sub, "remember") == 0) {
             if (ai_mem_remember(rest)) {
                 bool persisted = ai_mem_persist_disk();
