@@ -369,7 +369,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.9.0", 17U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.10.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -386,7 +386,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.9.0", 12U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.10.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -431,6 +431,94 @@ static void test_elf64_and_net(void) {
     }
 }
 
+
+static void test_wx_and_posix_fd(void) {
+    vmm_space_t sp;
+    uint64_t flags = 0U;
+    uint8_t elf[512];
+    size_t elen;
+    uint64_t entry = 0U;
+    int64_t fd;
+    char rbuf[64];
+    int64_t n;
+
+    /* 1. W^X + NX PTE flags verification */
+    pmm_init();
+    assert(vmm_create_user_space(0x200000ULL, 16384U, &sp));
+    assert(vmm_page_flags(&sp, VMM_USER_VADDR, &flags));
+    assert((flags & VMM_PTE_PRESENT) != 0U);
+    assert((flags & VMM_PTE_USER) != 0U);
+    assert((flags & VMM_PTE_WRITABLE) == 0U); /* Page 0 MUST be Read-Only! */
+    assert((flags & VMM_PTE_NX) == 0U);       /* Page 0 MUST be Executable! */
+
+    assert(vmm_page_flags(&sp, VMM_USER_VADDR + 4096ULL, &flags));
+    assert((flags & VMM_PTE_PRESENT) != 0U);
+    assert((flags & VMM_PTE_USER) != 0U);
+    assert((flags & VMM_PTE_WRITABLE) != 0U); /* Page 1 MUST be Writable! */
+    assert((flags & VMM_PTE_NX) != 0U);       /* Page 1 MUST be No-Execute! */
+    vmm_destroy_user_space(&sp);
+
+    /* 2. Ring-3 user-pointer bounds validator (positive + negative) */
+    assert(vmm_is_user_range(VMM_USER_VADDR, 64U, false));          /* Read RO page 0 OK */
+    assert(!vmm_is_user_range(VMM_USER_VADDR, 64U, true));          /* Write RO page 0 REJECTED */
+    assert(vmm_is_user_range(VMM_USER_VADDR + 4096ULL, 64U, true)); /* Write RW page 1 OK */
+    assert(!vmm_is_user_range(0x00100000ULL, 16U, false));          /* Kernel addr REJECTED */
+    assert(!vmm_is_user_range(0x00100000ULL, 16U, true));           /* Kernel addr REJECTED */
+    assert(!vmm_is_user_range(VMM_USER_VADDR + 16380ULL, 16U, true)); /* Overflow REJECTED */
+
+    /* 3. Ring-3 fault & fsio ELF64 builders */
+    elen = elf64_build_ring3_fault(elf, sizeof(elf));
+    assert(elen > 120U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
+    elen = elf64_build_ring3_fsio(elf, sizeof(elf));
+    assert(elen > 250U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
+
+    /* 4. POSIX FD table positive + negative tests (RamFS + NCFS + stdout) */
+    ramfs_init();
+    fd_reset_table();
+    assert(fd_open_count() == 0U);
+    assert(fd_open("/tmp/missing.txt", FD_O_RDONLY) == -1);
+    assert(fd_open("relative.txt", FD_O_RDONLY) == -1);
+
+    fd = fd_open("/tmp/posix.txt", FD_O_WRONLY | FD_O_CREAT | FD_O_TRUNC);
+    assert(fd >= 3);
+    assert(fd_open_count() == 1U);
+    assert(fd_write((int)fd, "hello-fd", 8U) == 8);
+    assert(fd_close((int)fd) == 0);
+    assert(fd_open_count() == 0U);
+    assert(fd_close((int)fd) == -1); /* Double close fails */
+
+    fd = fd_open("/tmp/posix.txt", FD_O_RDONLY);
+    assert(fd >= 3);
+    assert(fd_write((int)fd, "nope", 4U) == -1); /* Write to O_RDONLY fails */
+    kmemset(rbuf, 0, sizeof(rbuf));
+    n = fd_read((int)fd, rbuf, sizeof(rbuf) - 1U);
+    assert(n == 8 && kstrcmp(rbuf, "hello-fd") == 0);
+    assert(fd_read((int)fd, rbuf, sizeof(rbuf)) == 0); /* EOF */
+    assert(fd_close((int)fd) == 0);
+
+    /* stdout fd=1 */
+    assert(fd_write(1, "STDOUT_OK", 9U) == 9);
+    assert(kstrcmp(fd_host_stdout_buf(), "STDOUT_OK") == 0);
+
+    /* Invalid FDs */
+    assert(fd_read(-1, rbuf, 4U) == -1);
+    assert(fd_read(99, rbuf, 4U) == -1);
+    assert(fd_write(0, "x", 1U) == -1);
+
+    /* NCFS backend via ncfs:<name> */
+    assert(ncfs_is_mounted());
+    fd = fd_open("ncfs:fd_disk.txt", FD_O_WRONLY | FD_O_CREAT | FD_O_TRUNC);
+    assert(fd >= 3);
+    assert(fd_write((int)fd, "NCFS_FD_OK", 10U) == 10);
+    assert(fd_close((int)fd) == 0);
+    fd = fd_open("ncfs:fd_disk.txt", FD_O_RDONLY);
+    assert(fd >= 3);
+    kmemset(rbuf, 0, sizeof(rbuf));
+    assert(fd_read((int)fd, rbuf, 32U) == 10 && kstrcmp(rbuf, "NCFS_FD_OK") == 0);
+    assert(fd_close((int)fd) == 0);
+    assert(fd_open_count() == 0U);
+}
+
 int main(void) {
     test_kstring_and_crc32();
     test_pmm();
@@ -440,6 +528,7 @@ int main(void) {
     test_q16_ai_and_persistence();
     test_ncfs_and_vec_mem();
     test_elf64_and_net();
-    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, NCFS, CRC32, Q16 MLP, Self-Attention, RAG, ELF64, ARP/ICMP/UDP AI-RPC)\n");
+    test_wx_and_posix_fd();
+    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, NCFS, CRC32, Q16 MLP, Self-Attention, RAG, ELF64, W^X+NX VMM, POSIX FD, ARP/ICMP/UDP/TCP/HTTP)\n");
     return 0;
 }

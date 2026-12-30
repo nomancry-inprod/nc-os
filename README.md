@@ -2,18 +2,18 @@
 
 Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict ISO C99 + x86_64 GAS Assembly**, with zero external libraries (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode) and verified end-to-end on QEMU x86_64.
 
-## Architecture (`v0.9.0`)
+## Architecture (`v0.10.0`)
 
 - **Boot & CPU (`arch/x86_64/`)**: Multiboot1 bootstrap → 4-level paging → 64-bit Long Mode, 64-bit GDT (Ring-0 + Ring-3 segments) + 16-byte TSS, 64-bit IDT + remapped 8259A PIC, 100 Hz 8254 PIT timer, PS/2 Keyboard (IRQ1), CMOS RTC UTC clock, and `int 0x80` software-interrupt syscall gate (DPL=3).
 - **Memory (`mm/`)**:
   - 4 KiB bitmap Physical Memory Manager (`pmm.c`, 1024 frames = 4 MiB) with double-free and alignment guards.
   - 2 MiB Kernel Heap (`kheap.c`) with `0x4E434F53` magic canary verification.
-  - Per-process 4-level x86_64 Virtual Memory Manager (`vmm.c`) with isolated `CR3` page tables mapping Ring-3 binaries at `0x40000000` (zero leaked frames on teardown).
+  - Per-process 4-level x86_64 Virtual Memory Manager (`vmm.c`) with isolated `CR3` page tables, `IA32_EFER.NXE` + `CR0.WP`, supervisor-only kernel 1 GiB mapping, and hardware **W^X + NX** enforcement (Page 0 `R+X`, Pages 1..3 `R+W+NX`, zero leaked frames on teardown).
 - **Preemptive Scheduler & IPC (`sched/`, `kernel/ipc.c`)**:
   - True hardware PIT IRQ0 preemptive context switching (`ctx_switch` preserving callee-saved GPRs + `RFLAGS`), priority task table, `sched_sleep_ms`, and kernel IPC mailbox bus.
 - **Ring-3 Userland & ELF64 Loader (`kernel/elf_loader.c`, `arch/x86_64/usermode.S`)**:
-  - Strict ELF64 header/machine/`PT_LOAD` validator and loader supporting `0x40000000` isolated `CR3` execution in hardware `CPL=3` via `iretq` + `int 0x80` (`SYS_UPTIME`, `SYS_GETPID`, `SYS_ACTIVE_TASKS`, `SYS_AI_REMEMBER`, `SYS_PRINT`, `SYS_EXIT`).
-  - Install and run standalone Ring-3 ELF64 binaries directly from persistent NCFS disk (`mkbin <hello|probe> <file>`, `exec <file>`).
+  - Strict ELF64 validator/loader supporting `0x40000000` isolated `CR3` execution in hardware `CPL=3` via `iretq`, hardware `#PF`/`#GP`/`#UD`/`#DE` Ring-3 fault containment (`ring3 fault` kills offending user process safely without panicking the kernel), and `int 0x80` syscalls with user-pointer bounds validation (`SYS_UPTIME`, `SYS_GETPID`, `SYS_ACTIVE_TASKS`, `SYS_AI_REMEMBER`, `SYS_PRINT`, `SYS_EXIT`, plus POSIX-like `SYS_OPEN`, `SYS_READ`, `SYS_WRITE`, `SYS_CLOSE` backed by `kernel/fd.c` across RamFS/NCFS/stdout).
+  - Install and run standalone Ring-3 ELF64 binaries directly from persistent NCFS disk (`mkbin <hello|probe|fsio|fault> <file>`, `exec <file>`).
 - **Storage & Filesystems (`drivers/pci.c`, `drivers/virtio_blk.c`, `fs/`)**:
   - PCI Bus 0 enumerator + Legacy VirtIO-Blk driver (`0x1AF4:0x1001`).
   - In-memory `RamFS` with `..` traversal and read-only guards.

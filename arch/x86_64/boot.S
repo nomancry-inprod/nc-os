@@ -61,22 +61,22 @@ _start:
     movl $(4096 * 3 / 4), %ecx
     rep stosl
 
-    /* pml4[0] = pdpt_table | Present | Writable */
+    /* pml4[0] = pdpt_table | Present | Writable | User (PDPT[1] is user-space) */
     movl $pdpt_table, %eax
     orl  $0x07, %eax
     movl %eax, pml4_table
 
-    /* pdpt[0] = pd_table | Present | Writable */
+    /* pdpt[0] = pd_table | Present | Writable (Supervisor-only: Ring-3 isolated!) */
     movl $pd_table, %eax
-    orl  $0x07, %eax
+    orl  $0x03, %eax
     movl %eax, pdpt_table
 
-    /* Identity-map first 1 GiB using 512 x 2 MiB huge pages */
+    /* Identity-map first 1 GiB using 512 x 2 MiB supervisor-only huge pages */
     xorl %ecx, %ecx
 .map_pd_loop:
     movl %ecx, %eax
     shll $21, %eax                    /* ecx * 2 MiB */
-    orl  $0x87, %eax                  /* Present | Writable | Huge (2 MiB) */
+    orl  $0x83, %eax                  /* Present | Writable | Huge (2 MiB, Supervisor-only) */
     movl %eax, pd_table(,%ecx,8)
     movl $0, pd_table+4(,%ecx,8)
     incl %ecx
@@ -92,15 +92,15 @@ _start:
     orl  $(1 << 5), %eax
     movl %eax, %cr4
 
-    /* Enable Long Mode in IA32_EFER MSR (0xC0000080, bit 8 = LME) */
+    /* Enable Long Mode (bit 8 = LME) and No-Execute (bit 11 = NXE) in IA32_EFER MSR */
     movl $0xC0000080, %ecx
     rdmsr
-    orl  $(1 << 8), %eax
+    orl  $((1 << 8) | (1 << 11)), %eax
     wrmsr
 
-    /* Enable Paging (CR0.PG = bit 31) and Protection (bit 0) */
+    /* Enable Paging (CR0.PG = bit 31) and Write Protect (CR0.WP = bit 16) */
     movl %cr0, %eax
-    orl  $(1 << 31), %eax
+    orl  $((1 << 31) | (1 << 16)), %eax
     movl %eax, %cr0
 
     /* Load 64-bit GDT and far jump into 64-bit Long Mode */

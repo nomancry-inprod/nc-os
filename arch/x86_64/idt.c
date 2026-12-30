@@ -24,6 +24,17 @@ typedef struct __attribute__((packed)) {
 } idt_ptr_t;
 
 static idt_entry_t idt_table[IDT_ENTRIES];
+static volatile uint64_t g_ring3_faults = 0U;
+
+uint64_t arch_ring3_fault_count(void) {
+    return g_ring3_faults;
+}
+
+static uint64_t read_cr2(void) {
+    uint64_t val = 0U;
+    __asm__ __volatile__("movq %%cr2, %0" : "=r"(val));
+    return val;
+}
 
 #define DECL_ISR(n) extern void isr_##n(void);
 DECL_ISR(0)  DECL_ISR(1)  DECL_ISR(2)  DECL_ISR(3)
@@ -137,8 +148,36 @@ void isr_dispatch(isr_frame_t *frame) {
         return;
     }
 
+    /* Hardware Ring-3 fault containment: kill offending user process, keep kernel alive */
+    if ((frame->cs & 3U) == 3U) {
+        g_ring3_faults++;
+        kputs("\n[ring3-fault] vec=");
+        kprint_u64(frame->vector);
+        if (frame->vector == 14U) {
+            kputs(" (#PF SIGSEGV) cr2=");
+            kprint_hex(read_cr2());
+        } else if (frame->vector == 13U) {
+            kputs(" (#GP SIGGPF)");
+        } else if (frame->vector == 6U) {
+            kputs(" (#UD SIGILL)");
+        } else if (frame->vector == 0U) {
+            kputs(" (#DE SIGFPE)");
+        }
+        kputs(" err=");
+        kprint_hex(frame->err_code);
+        kputs(" rip=");
+        kprint_hex(frame->rip);
+        kputs(" -> process killed safely\n");
+        usermode_exit_to_kernel(-(int64_t)frame->vector);
+        return;
+    }
+
     kputs("\n[KERNEL PANIC] CPU Exception vec=");
     kprint_u64(frame->vector);
+    if (frame->vector == 14U) {
+        kputs(" cr2=");
+        kprint_hex(read_cr2());
+    }
     kputs(" err=");
     kprint_hex(frame->err_code);
     kputs(" rip=");

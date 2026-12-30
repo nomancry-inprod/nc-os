@@ -28,6 +28,7 @@ C_SRCS := \
 	kernel/vga.c \
 	kernel/console.c \
 	kernel/ipc.c \
+	kernel/fd.c \
 	kernel/syscall.c \
 	kernel/elf_loader.c \
 	arch/x86_64/gdt_tss.c \
@@ -113,6 +114,7 @@ test-host:
 		ai/neuro_core.c \
 		ai/tiny_attn.c \
 		ai/vec_mem.c \
+		kernel/fd.c \
 		kernel/elf_loader.c \
 		net/net.c \
 		-o $(HOST_TEST_BIN)

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.9.0"
+#define NCOS_VERSION "0.10.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -53,8 +53,9 @@ typedef struct {
     uint64_t rip, cs, rflags, rsp, ss;
 } isr_frame_t;
 
-void idt_init(void);
-void isr_dispatch(isr_frame_t *frame);
+void     idt_init(void);
+void     isr_dispatch(isr_frame_t *frame);
+uint64_t arch_ring3_fault_count(void);
 
 void     pit_init(uint32_t hz);
 void     pit_on_tick(void);
@@ -141,7 +142,12 @@ bool  kheap_verify(void);
 void  kheap_get_stats(kheap_stats_t *out);
 
 /* ---- Per-Process 4-Level x86_64 VMM / CR3 Isolation (mm/vmm.c) ---- */
-#define VMM_USER_VADDR 0x40000000ULL
+#define VMM_USER_VADDR       0x40000000ULL
+#define VMM_USER_WINDOW_SIZE 16384ULL
+#define VMM_PTE_PRESENT      0x001ULL
+#define VMM_PTE_WRITABLE     0x002ULL
+#define VMM_PTE_USER         0x004ULL
+#define VMM_PTE_NX           (1ULL << 63)
 
 typedef struct {
     uint64_t  cr3;
@@ -156,6 +162,8 @@ typedef struct {
 bool vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out);
 void vmm_destroy_user_space(vmm_space_t *sp);
 bool vmm_translate(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_phys);
+bool vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags);
+bool vmm_is_user_range(uint64_t addr, size_t len, bool write_access);
 #ifndef NCOS_HOST_TEST
 uint64_t vmm_kernel_cr3(void);
 uint64_t vmm_read_cr3(void);
@@ -377,6 +385,27 @@ bool   ai_mem_load_disk(void);
 #define SYS_AI_REMEMBER  4U
 #define SYS_PRINT        5U
 #define SYS_EXIT         6U
+#define SYS_OPEN         7U
+#define SYS_READ         8U
+#define SYS_WRITE        9U
+#define SYS_CLOSE        10U
+
+/* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
+#define FD_MAX      16U
+#define FD_O_RDONLY 0x00U
+#define FD_O_WRONLY 0x01U
+#define FD_O_CREAT  0x02U
+#define FD_O_TRUNC  0x04U
+
+void    fd_reset_table(void);
+size_t  fd_open_count(void);
+int64_t fd_open(const char *path, uint32_t flags);
+int64_t fd_read(int fd, void *buf, size_t len);
+int64_t fd_write(int fd, const void *buf, size_t len);
+int64_t fd_close(int fd);
+#ifdef NCOS_HOST_TEST
+const char *fd_host_stdout_buf(void);
+#endif
 
 #ifndef NCOS_HOST_TEST
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t arg2);
@@ -389,6 +418,8 @@ uint64_t elf_user_arena_base(void);
 bool     elf64_load_into_arena(const uint8_t *img, size_t img_len, uint64_t *out_entry);
 size_t   elf64_build_ring3_demo(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_probe(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_fault(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_fsio(uint8_t *out_buf, size_t cap);
 
 #ifndef NCOS_HOST_TEST
 void    gdt_tss_init(void);

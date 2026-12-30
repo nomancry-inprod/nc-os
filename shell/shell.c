@@ -432,42 +432,66 @@ static void cmd_preempt_test(void) {
     kputs("\n");
 }
 
-static void cmd_ring3(void) {
+static void cmd_ring3(const char *args) {
+    char mode[16];
     uint8_t elf_buf[512];
-    size_t elf_len;
+    size_t elf_len = 0U;
     uint64_t entry = 0U;
     vmm_space_t uspace;
+    pmm_stats_t pmm_before;
+    pmm_stats_t pmm_after;
     uint64_t kcr3 = vmm_kernel_cr3();
     uint64_t user_entry = VMM_USER_VADDR;
     uint64_t user_rsp   = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
+    uint64_t ucr3;
     int64_t rc;
 
-    elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
-    if (elf_len == 0U || !elf64_load_into_arena(elf_buf, elf_len, &entry)) {
-        kputs("[error] ELF64 Ring-3 demo load failed\n");
+    next_token(args, mode, sizeof(mode));
+    if (mode[0] == '\0' || kstrcmp(mode, "hello") == 0) {
+        elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(mode, "fsio") == 0) {
+        elf_len = elf64_build_ring3_fsio(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(mode, "fault") == 0) {
+        elf_len = elf64_build_ring3_fault(elf_buf, sizeof(elf_buf));
+    } else {
+        kputs("[error] usage: ring3 [hello|fsio|fault]\n");
         return;
     }
+
+    if (elf_len == 0U || !elf64_load_into_arena(elf_buf, elf_len, &entry)) {
+        kputs("[error] ELF64 Ring-3 load failed\n");
+        return;
+    }
+    pmm_get_stats(&pmm_before);
     if (!vmm_create_user_space(elf_user_arena_base(), 16384U, &uspace)) {
         kputs("[error] failed to create isolated CR3 user page tables\n");
         return;
     }
-    { uint64_t ucr3 = uspace.cr3;
+    ucr3 = uspace.cr3;
+    fd_reset_table();
     vmm_write_cr3(ucr3);
     rc = usermode_enter(user_entry, user_rsp);
     vmm_write_cr3(kcr3);
+    fd_reset_table();
     vmm_destroy_user_space(&uspace);
+    pmm_get_stats(&pmm_after);
 
     kputs("[ring3] cr3=");
-    kprint_hex(ucr3); }
+    kprint_hex(ucr3);
     kputs(" vaddr=");
     kprint_hex(user_entry);
-    kputs(" exited cleanly with code=");
+    kputs(" code=");
     kprint_i64(rc);
     if (rc == 43) {
-        kputs(" (CPL=3 + CR3 isolation verified)\n");
-    } else {
-        kputs("\n");
+        kputs(" (CPL=3 + CR3 + W^X verified)");
+    } else if (rc == -14) {
+        kputs(" (hardware W^X #PF contained, pmm_leaks=");
+        kprint_u64(pmm_after.used_pages - pmm_before.used_pages);
+        kputs(")");
+    } else if (kstrcmp(mode, "fsio") == 0 && rc == 45) {
+        kputs(" (POSIX open/write/read/close verified)");
     }
+    kputs("\n");
 }
 
 static void cmd_mkbin(const char *args) {
@@ -480,7 +504,7 @@ static void cmd_mkbin(const char *args) {
 
     next_token(rest, fname, sizeof(fname));
     if (kind[0] == '\0' || fname[0] == '\0') {
-        kputs("[error] usage: mkbin <hello|probe> <ncfs_filename>\n");
+        kputs("[error] usage: mkbin <hello|probe|fsio|fault> <ncfs_filename>\n");
         return;
     }
     if (!ncfs_is_mounted()) {
@@ -491,8 +515,12 @@ static void cmd_mkbin(const char *args) {
         elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(kind, "probe") == 0) {
         elf_len = elf64_build_ring3_probe(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(kind, "fsio") == 0) {
+        elf_len = elf64_build_ring3_fsio(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(kind, "fault") == 0) {
+        elf_len = elf64_build_ring3_fault(elf_buf, sizeof(elf_buf));
     } else {
-        kputs("[error] unknown binary kind (use hello or probe)\n");
+        kputs("[error] unknown binary kind (use hello, probe, fsio, or fault)\n");
         return;
     }
     if (elf_len == 0U || !ncfs_write(fname, elf_buf, elf_len)) {
@@ -554,9 +582,11 @@ static void cmd_exec(const char *args) {
         return;
     }
     ucr3 = uspace.cr3;
+    fd_reset_table();
     vmm_write_cr3(ucr3);
     rc = usermode_enter(entry, user_rsp);
     vmm_write_cr3(kcr3);
+    fd_reset_table();
     vmm_destroy_user_space(&uspace);
 
     kputs("[exec] ");
@@ -966,7 +996,7 @@ static void execute_line(const char *line) {
     } else if (kstrcmp(cmd, "net") == 0) {
         cmd_net(p);
     } else if (kstrcmp(cmd, "ring3") == 0) {
-        cmd_ring3();
+        cmd_ring3(p);
     } else if (kstrcmp(cmd, "preempt") == 0) {
         cmd_preempt_test();
     } else if (kstrcmp(cmd, "mkbin") == 0) {

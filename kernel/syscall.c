@@ -2,9 +2,36 @@
 
 #ifndef NCOS_HOST_TEST
 
+#define SYS_EFAULT ((uint64_t)(int64_t)-14)
+
+static bool check_user_cstr(uint64_t addr, bool is_user, size_t max_len) {
+    if (addr == 0U) {
+        return false;
+    }
+    if (!is_user) {
+        return true;
+    }
+    if (!vmm_is_user_range(addr, 1U, false)) {
+        return false;
+    }
+    {
+        const char *s = (const char *)(uintptr_t)addr;
+        size_t i;
+        for (i = 0U; i < max_len; i++) {
+            if (!vmm_is_user_range(addr + i, 1U, false)) {
+                return false;
+            }
+            if (s[i] == '\0') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t arg2) {
-    (void)arg1;
-    (void)arg2;
+    bool is_user = (vmm_read_cr3() != vmm_kernel_cr3());
+
     switch (num) {
         case SYS_UPTIME:
             return pit_uptime_ms();
@@ -13,19 +40,36 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         case SYS_ACTIVE_TASKS:
             return (uint64_t)sched_active_count();
         case SYS_AI_REMEMBER:
-            if (arg0 == 0U) {
-                return 0U;
+            if (!check_user_cstr(arg0, is_user, AI_MEM_TEXT_MAX)) {
+                return is_user ? SYS_EFAULT : 0U;
             }
             return ai_mem_remember((const char *)(uintptr_t)arg0) ? 1U : 0U;
         case SYS_PRINT:
-            if (arg0 != 0U) {
-                kputs((const char *)(uintptr_t)arg0);
-                return 1U;
+            if (!check_user_cstr(arg0, is_user, 256U)) {
+                return is_user ? SYS_EFAULT : 0U;
             }
-            return 0U;
+            kputs((const char *)(uintptr_t)arg0);
+            return 1U;
         case SYS_EXIT:
             usermode_exit_to_kernel((int64_t)arg0);
             return 0U;
+        case SYS_OPEN:
+            if (!check_user_cstr(arg0, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            return (uint64_t)fd_open((const char *)(uintptr_t)arg0, (uint32_t)arg1);
+        case SYS_READ:
+            if (is_user && !vmm_is_user_range(arg1, (size_t)arg2, true)) {
+                return SYS_EFAULT;
+            }
+            return (uint64_t)fd_read((int)arg0, (void *)(uintptr_t)arg1, (size_t)arg2);
+        case SYS_WRITE:
+            if (is_user && !vmm_is_user_range(arg1, (size_t)arg2, false)) {
+                return SYS_EFAULT;
+            }
+            return (uint64_t)fd_write((int)arg0, (const void *)(uintptr_t)arg1, (size_t)arg2);
+        case SYS_CLOSE:
+            return (uint64_t)fd_close((int)arg0);
         default:
             return UINT64_MAX;
     }
