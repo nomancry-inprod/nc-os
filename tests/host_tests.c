@@ -232,6 +232,49 @@ static void test_ncfs_and_vec_mem(void) {
     assert(kstrcmp(hit.text, "virtio block driver persists neural weights") == 0);
 }
 
+
+static void test_elf64_and_net(void) {
+    uint8_t elf[512];
+    size_t elen;
+    uint64_t entry = 0U;
+    uint8_t pkt[128];
+    uint8_t mac_a[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    uint8_t mac_b[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
+    uint8_t ip_a[4]  = { 10, 0, 2, 15 };
+    uint8_t ip_b[4]  = { 10, 0, 2, 2 };
+    uint8_t parsed_mac[6];
+    size_t plen;
+
+    elen = elf64_build_ring3_demo(elf, sizeof(elf));
+    assert(elen > 120U);
+    assert(elf64_load_into_arena(elf, elen, &entry));
+    assert(entry == elf_user_arena_base());
+
+    /* Negative ELF64 tests: corrupt magic & truncated image */
+    elf[0] = 0x00U;
+    assert(!elf64_load_into_arena(elf, elen, &entry));
+    assert(!elf64_load_into_arena(elf, 16U, &entry));
+
+    /* Network packet builders & parsers */
+    plen = net_build_arp_request(pkt, sizeof(pkt), mac_a, ip_a, ip_b);
+    assert(plen == 42U);
+    assert(!net_parse_arp_reply(pkt, plen, ip_b, parsed_mac)); /* Request is not Reply */
+
+    /* Turn into synthetic ARP reply and verify parser */
+    pkt[21] = 0x02U;
+    kmemcpy(pkt + 22, mac_b, 6U);
+    kmemcpy(pkt + 28, ip_b, 4U);
+    assert(net_parse_arp_reply(pkt, plen, ip_b, parsed_mac));
+    assert(kmemcmp(parsed_mac, mac_b, 6U) == 0);
+
+    plen = net_build_icmp_echo(pkt, sizeof(pkt), mac_a, mac_b, ip_a, ip_b, 0x4E43U, 7U);
+    assert(plen == 58U);
+    assert(!net_parse_icmp_reply(pkt, plen, 0x4E43U, 7U)); /* Echo Request != Reply */
+    pkt[34] = 0U; /* Flip to Echo Reply */
+    assert(net_parse_icmp_reply(pkt, plen, 0x4E43U, 7U));
+    assert(!net_parse_icmp_reply(pkt, 20U, 0x4E43U, 7U)); /* Negative: truncated */
+}
+
 int main(void) {
     test_kstring_and_crc32();
     test_pmm();
@@ -240,6 +283,7 @@ int main(void) {
     test_ramfs();
     test_q16_ai_and_persistence();
     test_ncfs_and_vec_mem();
+    test_elf64_and_net();
     printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, CRC32, Q16 MLP, Self-Attention)\n");
     return 0;
 }

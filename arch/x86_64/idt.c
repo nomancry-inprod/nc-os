@@ -105,7 +105,7 @@ void idt_init(void) {
     SET_GATE(36); SET_GATE(37); SET_GATE(38); SET_GATE(39);
     SET_GATE(40); SET_GATE(41); SET_GATE(42); SET_GATE(43);
     SET_GATE(44); SET_GATE(45); SET_GATE(46); SET_GATE(47);
-    SET_GATE(128);
+    idt_set_gate(128U, isr_128, 0xEEU);
 #undef SET_GATE
 
     idtr.limit = (uint16_t)(sizeof(idt_table) - 1U);

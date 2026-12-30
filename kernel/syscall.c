@@ -17,6 +17,15 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
                 return 0U;
             }
             return ai_mem_remember((const char *)(uintptr_t)arg0) ? 1U : 0U;
+        case SYS_PRINT:
+            if (arg0 != 0U) {
+                kputs((const char *)(uintptr_t)arg0);
+                return 1U;
+            }
+            return 0U;
+        case SYS_EXIT:
+            usermode_exit_to_kernel((int64_t)arg0);
+            return 0U;
         default:
             return UINT64_MAX;
     }

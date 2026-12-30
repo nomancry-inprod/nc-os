@@ -19,7 +19,8 @@ ISO_DIR := $(BUILD)/isodir
 ASM_SRCS := \
 	arch/x86_64/boot.S \
 	arch/x86_64/isr.S \
-	arch/x86_64/switch.S
+	arch/x86_64/switch.S \
+	arch/x86_64/usermode.S
 
 C_SRCS := \
 	kernel/kstring.c \
@@ -28,12 +29,16 @@ C_SRCS := \
 	kernel/console.c \
 	kernel/ipc.c \
 	kernel/syscall.c \
+	kernel/elf_loader.c \
+	arch/x86_64/gdt_tss.c \
 	arch/x86_64/idt.c \
 	arch/x86_64/pit.c \
 	arch/x86_64/kbd.c \
 	arch/x86_64/rtc.c \
 	drivers/pci.c \
 	drivers/virtio_blk.c \
+	drivers/virtio_net.c \
+	net/net.c \
 	mm/pmm.c \
 	mm/kheap.c \
 	sched/sched.c \
@@ -91,7 +96,7 @@ run: $(KERNEL_ISO)
 	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
 run-disk: $(KERNEL_ISO) $(DISK_IMG)
-	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -drive file=$(DISK_IMG),if=virtio,format=raw -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -drive file=$(DISK_IMG),if=virtio,format=raw -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
 test-host:
 	@mkdir -p $(BUILD)
@@ -106,6 +111,8 @@ test-host:
 		ai/neuro_core.c \
 		ai/tiny_attn.c \
 		ai/vec_mem.c \
+		kernel/elf_loader.c \
+		net/net.c \
 		-o $(HOST_TEST_BIN)
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

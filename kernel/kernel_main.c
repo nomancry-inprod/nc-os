@@ -29,6 +29,9 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     kprint_hex(mb_info_addr);
     kputs("\n");
 
+    gdt_tss_init();
+    kputs("[init] 64-bit GDT (Ring-0 + Ring-3) + TSS loaded\n");
+
     idt_init();
     kputs("[init] 64-bit IDT + 8259A PIC remapped\n");
 
@@ -63,6 +66,12 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
         }
     } else {
         kputs("[init] VirtIO-Blk PCI disk not attached (RAM-only mode)\n");
+    }
+
+    if (virtio_net_init()) {
+        kputs("[init] VirtIO-Net PCI NIC ready (IP=10.0.2.15 GW=10.0.2.2)\n");
+    } else {
+        kputs("[init] VirtIO-Net PCI NIC not attached\n");
     }
 
     sched_init();

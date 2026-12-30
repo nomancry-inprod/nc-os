@@ -54,6 +54,8 @@ static void cmd_help(void) {
     kputs("  ls | cat | write | rm      - In-memory RamFS operations\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
+    kputs("  net <info|ping>            - VirtIO-Net PCI NIC + ARP/ICMP ping 10.0.2.2\n");
+    kputs("  ring3                      - Load ELF64 & execute in hardware Ring-3 (CPL=3)\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
@@ -290,6 +292,81 @@ static void cmd_disk(const char *args) {
     }
 }
 
+
+
+static void print_hex_byte(uint8_t b) {
+    static const char hx[] = "0123456789abcdef";
+    kputc(hx[(b >> 4) & 0xFU]);
+    kputc(hx[b & 0xFU]);
+}
+
+static void cmd_ring3(void) {
+    uint8_t elf_buf[512];
+    size_t elf_len;
+    uint64_t entry = 0U;
+    uint64_t user_rsp = (elf_user_arena_base() + 16384U - 16U) & ~(uint64_t)0xFU;
+    int64_t rc;
+
+    elf_len = elf64_build_ring3_demo(elf_buf, sizeof(elf_buf));
+    if (elf_len == 0U || !elf64_load_into_arena(elf_buf, elf_len, &entry)) {
+        kputs("[error] ELF64 Ring-3 demo load failed\n");
+        return;
+    }
+    rc = usermode_enter(entry, user_rsp);
+    kputs("[ring3] exited cleanly with code=");
+    kprint_i64(rc);
+    if (rc == 43) {
+        kputs(" (CPL=3 hardware verified)\n");
+    } else {
+        kputs("\n");
+    }
+}
+
+static void cmd_net(const char *args) {
+    char sub[16];
+    next_token(args, sub, sizeof(sub));
+    if (kstrcmp(sub, "info") == 0) {
+        uint8_t mac[6];
+        uint64_t tx = 0U;
+        uint64_t rx = 0U;
+        size_t i;
+        if (!virtio_net_ready()) {
+            kputs("[net] no VirtIO-Net NIC attached\n");
+            return;
+        }
+        virtio_net_get_mac(mac);
+        virtio_net_get_counts(&tx, &rx);
+        kputs("[net] VirtIO-Net READY mac=");
+        for (i = 0; i < 6U; i++) {
+            if (i > 0U) kputc(':');
+            print_hex_byte(mac[i]);
+        }
+        kputs(" ip=10.0.2.15 gw=10.0.2.2 tx=");
+        kprint_u64(tx);
+        kputs(" rx=");
+        kprint_u64(rx);
+        kputs("\n");
+    } else if (kstrcmp(sub, "ping") == 0) {
+        static uint16_t ping_seq = 1U;
+        uint64_t rtt = 0U;
+        if (!virtio_net_ready()) {
+            kputs("[error] no VirtIO-Net NIC attached\n");
+            return;
+        }
+        if (net_ping_gateway(ping_seq, &rtt)) {
+            kputs("[net] ICMP Echo Reply from 10.0.2.2 seq=");
+            kprint_u64(ping_seq);
+            kputs(" rtt=");
+            kprint_u64(rtt);
+            kputs("ms\n");
+            ping_seq++;
+        } else {
+            kputs("[error] ping 10.0.2.2 timed out\n");
+        }
+    } else {
+        kputs("[error] usage: net <info|ping>\n");
+    }
+}
 
 static void cmd_ncfs(const char *args) {
     char sub[16];
@@ -578,6 +655,10 @@ static void execute_line(const char *line) {
         cmd_disk(p);
     } else if (kstrcmp(cmd, "ncfs") == 0) {
         cmd_ncfs(p);
+    } else if (kstrcmp(cmd, "net") == 0) {
+        cmd_net(p);
+    } else if (kstrcmp(cmd, "ring3") == 0) {
+        cmd_ring3();
     } else if (kstrcmp(cmd, "spawn") == 0) {
         char name[SCHED_NAME_MAX];
         if (*p == '\0') {

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.3.0"
+#define NCOS_VERSION "0.4.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -321,11 +321,41 @@ size_t ai_mem_count(void);
 #define SYS_GETPID       2U
 #define SYS_ACTIVE_TASKS 3U
 #define SYS_AI_REMEMBER  4U
+#define SYS_PRINT        5U
+#define SYS_EXIT         6U
 
 #ifndef NCOS_HOST_TEST
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t arg2);
 uint64_t sys_call1(uint64_t num, uint64_t arg0);
 #endif
+
+
+/* ---- Ring-3 GDT/TSS, User-Mode & ELF64 Loader ---- */
+uint64_t elf_user_arena_base(void);
+bool     elf64_load_into_arena(const uint8_t *img, size_t img_len, uint64_t *out_entry);
+size_t   elf64_build_ring3_demo(uint8_t *out_buf, size_t cap);
+
+#ifndef NCOS_HOST_TEST
+void    gdt_tss_init(void);
+int64_t usermode_enter(uint64_t entry_rip, uint64_t user_rsp);
+void    usermode_exit_to_kernel(int64_t exit_code);
+
+/* ---- VirtIO-Net PCI Driver (drivers/virtio_net.c) ---- */
+bool virtio_net_init(void);
+bool virtio_net_ready(void);
+void virtio_net_get_mac(uint8_t out_mac[6]);
+void virtio_net_get_counts(uint64_t *out_tx, uint64_t *out_rx);
+bool virtio_net_send(const uint8_t *frame, size_t len);
+bool virtio_net_poll_recv(uint8_t *out_frame, size_t cap, size_t *out_len);
+bool net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms);
+#endif
+
+/* ---- Bare-Metal Ethernet/ARP/IPv4/ICMP Stack (net/net.c) ---- */
+uint16_t net_checksum16(const uint8_t *data, size_t len);
+size_t   net_build_arp_request(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t src_ip[4], const uint8_t target_ip[4]);
+bool     net_parse_arp_reply(const uint8_t *frame, size_t len, const uint8_t expected_ip[4], uint8_t out_mac[6]);
+size_t   net_build_icmp_echo(uint8_t *out, size_t cap, const uint8_t src_mac[6], const uint8_t dst_mac[6], const uint8_t src_ip[4], const uint8_t dst_ip[4], uint16_t id, uint16_t seq);
+bool     net_parse_icmp_reply(const uint8_t *frame, size_t len, uint16_t expected_id, uint16_t expected_seq);
 
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST

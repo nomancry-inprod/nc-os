@@ -61,12 +61,12 @@ _start:
 
     /* pml4[0] = pdpt_table | Present | Writable */
     movl $pdpt_table, %eax
-    orl  $0x03, %eax
+    orl  $0x07, %eax
     movl %eax, pml4_table
 
     /* pdpt[0] = pd_table | Present | Writable */
     movl $pd_table, %eax
-    orl  $0x03, %eax
+    orl  $0x07, %eax
     movl %eax, pdpt_table
 
     /* Identity-map first 1 GiB using 512 x 2 MiB huge pages */
@@ -74,7 +74,7 @@ _start:
 .map_pd_loop:
     movl %ecx, %eax
     shll $21, %eax                    /* ecx * 2 MiB */
-    orl  $0x83, %eax                  /* Present | Writable | Huge (2 MiB) */
+    orl  $0x87, %eax                  /* Present | Writable | Huge (2 MiB) */
     movl %eax, pd_table(,%ecx,8)
     movl $0, pd_table+4(,%ecx,8)
     incl %ecx

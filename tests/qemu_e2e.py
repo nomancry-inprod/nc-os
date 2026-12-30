@@ -42,6 +42,8 @@ def start_qemu(iso_path, disk_path):
         "qemu-system-x86_64",
         "-cdrom", iso_path,
         "-drive", f"file={disk_path},if=virtio,format=raw",
+        "-netdev", "user,id=n0",
+        "-device", "virtio-net-pci,netdev=n0",
         "-m", "128M",
         "-nographic",
         "-no-reboot",
@@ -80,12 +82,12 @@ def main():
     proc = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.3.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.4.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.3.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.4.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.3.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.4.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -138,6 +140,17 @@ def main():
         assert "ncos uses int 0x80 syscalls" in out, out
         print("[E2E Boot 1] NCFS format/write + Q16 Vector RAG remember/recall OK")
 
+        out = send_cmd(proc, "ring3")
+        assert "[ring3-elf] hello from Ring-3 user-mode via int 0x80!" in out, out
+        assert "code=43 (CPL=3 hardware verified)" in out, out
+        print("[E2E Boot 1] Genuine Ring-3 (CPL=3) ELF64 execution & int 0x80 SYS_PRINT/SYS_EXIT OK!")
+
+        out = send_cmd(proc, "net info")
+        assert "VirtIO-Net READY mac=" in out, out
+        out = send_cmd(proc, "net ping")
+        assert "[net] ICMP Echo Reply from 10.0.2.2" in out, out
+        print("[E2E Boot 1] VirtIO-Net ARP + ICMP Echo Reply from 10.0.2.2 OK!")
+
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 1: {rc}"
@@ -148,7 +161,7 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os> ", timeout=20.0)
-        assert "NC-OS v0.3.0" in boot_out, boot_out
+        assert "NC-OS v0.4.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
@@ -171,7 +184,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.3.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.4.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):
