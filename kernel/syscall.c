@@ -1,4 +1,5 @@
 #include "ncos.h"
+#include "ncos_cap.h"
 
 #ifndef NCOS_HOST_TEST
 
@@ -78,6 +79,7 @@ static void proc_ring3_trampoline(void *arg) {
     rc = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(),
                              (uint64_t)ctx->argc, argv_vaddr);
     sched_set_current_vmm(NULL);
+    cap_reset_all();
     fd_cleanup_pid(sched_current_pid());
     vmm_destroy_user_space(&uspace);
     sched_set_current_exit_code(rc);
@@ -160,6 +162,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         case SYS_ACTIVE_TASKS:
             return (uint64_t)sched_active_count();
         case SYS_AI_REMEMBER:
+            if (is_user && !cap_check(NCOS_CAP_AI)) {
+                return (uint64_t)(int64_t)-1;
+            }
             if (!check_user_cstr(cur_vmm, arg0, is_user, AI_MEM_TEXT_MAX)) {
                 return is_user ? SYS_EFAULT : 0U;
             }
@@ -233,6 +238,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         case SYS_AI_ASK: {
             ai_infer_result_t res;
             size_t cap = (size_t)arg2;
+            if (is_user && !cap_check(NCOS_CAP_AI)) {
+                return (uint64_t)(int64_t)-1;
+            }
             if (!check_user_cstr(cur_vmm, arg0, is_user, 128U) ||
                 cap == 0U || (is_user && !vmm_is_user_range_space(cur_vmm, arg1, cap, true))) {
                 return SYS_EFAULT;
@@ -246,6 +254,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         case SYS_AI_RECALL: {
             ai_mem_hit_t hit;
             size_t cap = (size_t)arg2;
+            if (is_user && !cap_check(NCOS_CAP_AI)) {
+                return (uint64_t)(int64_t)-1;
+            }
             if (!check_user_cstr(cur_vmm, arg0, is_user, 128U) ||
                 cap == 0U || (is_user && !vmm_is_user_range_space(cur_vmm, arg1, cap, true))) {
                 return SYS_EFAULT;
@@ -260,6 +271,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         case SYS_SPAWN: {
             char kpath[RAMFS_MAX_PATH];
             char karg1[48];
+            if (is_user && !cap_check(NCOS_CAP_SPAWN)) {
+                return (uint64_t)(int64_t)-1;
+            }
             if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH)) {
                 return SYS_EFAULT;
             }
@@ -382,6 +396,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             return (uint64_t)pos;
         }
         case SYS_SHM_MAP:
+            if (is_user && !cap_check(NCOS_CAP_SHM)) {
+                return 0U;
+            }
             return vmm_shm_map(cur_vmm, (uint32_t)arg0);
         case SYS_SHM_UNMAP:
             vmm_shm_unmap(cur_vmm);

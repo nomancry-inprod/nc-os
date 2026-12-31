@@ -1,9 +1,9 @@
 # AGENTS.md — `nomancry-inprod/nc-os`
 
-Bare-metal **x86_64 AI Operating System Kernel** (`v0.26.0`) built from scratch in **Strict ISO C99 + x86_64 GAS Assembly** (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode).
+Bare-metal **x86_64 AI Operating System Kernel** (`v0.27.0`) built from scratch in **Strict ISO C99 + x86_64 GAS Assembly** (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode).
 
 ## Build & Test Commands
-- `make clean && make all` — build kernel ELF, 18 Ring-3 GCC ELF64 coreutils in `/bin/`, and bootable ISO (`0 warnings / 0 errors`).
+- `make clean && make all` — build kernel ELF, 21 Ring-3 GCC ELF64 coreutils in `/bin/`, and bootable ISO (`0 warnings / 0 errors`).
 - `make test-host` — run host-side unit tests under AddressSanitizer + UBSan (`tests/host_tests.c`).
 - `python3 tests/qemu_e2e.py` — run 2-boot QEMU x86_64 E2E suite (VirtIO-Blk, VirtIO-Net, Ring-3 `CR3`, IRQ0 preemption, live UDP AI-RPC, HTTP `/exec`, cold reboot persistence).
 - `make run-disk` — boot interactively in QEMU with persistent `build/live_disk.img` and port forwards (`UDP :9000`, `TCP :8080`).

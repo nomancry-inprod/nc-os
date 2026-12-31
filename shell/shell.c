@@ -1,4 +1,5 @@
 #include "ncos.h"
+#include "llm_bridge.h"
 
 #define SHELL_LINE_MAX    256U
 #define SHELL_HIST_MAX    16U
@@ -2388,8 +2389,36 @@ static void execute_single_cmd(const char *line) {
             } else {
                 kputs("[error] training failed\n");
             }
+        } else if (kstrcmp(sub, "llm") == 0) {
+            llm_config_t lcfg;
+            static char lreq[1280];
+            size_t rlen;
+            if (*rest == '\0') {
+                kputs("[error] usage: ai llm <prompt>\n");
+                return;
+            }
+            llm_config_default(&lcfg);
+            rlen = llm_build_http_request(&lcfg, rest, lreq, sizeof(lreq));
+            if (rlen == 0U) {
+                kputs("[error] ai llm request build failed\n");
+                return;
+            }
+            kputs("[ai-llm] endpoint=");
+            kprint_u64(lcfg.host_ip[0]); kputc('.');
+            kprint_u64(lcfg.host_ip[1]); kputc('.');
+            kprint_u64(lcfg.host_ip[2]); kputc('.');
+            kprint_u64(lcfg.host_ip[3]); kputc(':');
+            kprint_u64(lcfg.port);
+            kputs(lcfg.path);
+            kputs(" model=");
+            kputs(lcfg.model);
+            kputs(" req_bytes=");
+            kprint_u64((uint64_t)rlen);
+            kputs(" net=");
+            kputs(virtio_net_ready() ? "READY" : "OFFLINE");
+            kputs("\n");
         } else {
-            kputs("[error] usage: ai <ask|train|save|load|attn|remember|recall|reflex> ...\n");
+            kputs("[error] usage: ai <ask|train|save|load|attn|xform|remember|recall|reflex|agent|llm> ...\n");
         }
     } else if (kstrcmp(cmd, "selftest") == 0) {
         bool ok = kernel_run_selftest();

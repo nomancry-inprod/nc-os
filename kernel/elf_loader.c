@@ -1,4 +1,5 @@
 #include "ncos.h"
+#include "ncos_cap.h"
 
 /*
  * NC-OS Minimal ELF64 Validator & Loader + Embedded Ring-3 Agent Builder
@@ -117,6 +118,7 @@ bool elf64_load_into_arena(const uint8_t *img, size_t img_len, uint64_t *out_ent
     }
 
     *out_entry = eh.e_entry;
+    cap_set_current(cap_parse_elf_trailer(img, img_len));
     return true;
 }
 
@@ -558,6 +560,7 @@ bool elf64_load_into_pages(const uint8_t *img, size_t img_len,
         return false;
     }
     *out_entry = eh.e_entry;
+    cap_set_current(cap_parse_elf_trailer(img, img_len));
     return true;
 }
 

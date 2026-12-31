@@ -148,6 +148,7 @@ test-host: $(USER_BINS_H)
 		ai/tiny_attn.c \
 		ai/vec_mem.c \
 		kernel/fd.c \
+		kernel/cap.c \
 		kernel/elf_loader.c \
 		net/net.c \
 		-o $(HOST_TEST_BIN)

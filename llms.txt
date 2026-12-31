@@ -1,9 +1,9 @@
 # nc-os
 
-> Bare-metal x86_64 AI Operating System Kernel (`v0.26.0`) built from scratch in Strict ISO C99 + x86_64 GAS Assembly with Ring-3 ELF64 userland, VirtIO-Blk/Net, persistent CRC32 NCFS, Q16.16 AI/Transformer core, and interactive Web Terminal.
+> Bare-metal x86_64 AI Operating System Kernel (`v0.27.0`) built from scratch in Strict ISO C99 + x86_64 GAS Assembly with Ring-3 ELF64 userland, VirtIO-Blk/Net, persistent CRC32 NCFS, Q16.16 AI/Transformer core, capability enforcement, and interactive Web Terminal.
 
 ## Key Files
-- [README.md](README.md): Full `v0.26.0` architecture overview, VirtIO-Blk disk layout, and QEMU build/test commands.
+- [README.md](README.md): Full `v0.27.0` architecture overview, VirtIO-Blk disk layout, and QEMU build/test commands.
 - [AGENTS.md](AGENTS.md): Build/test entry points, subsystem map, and kernel/userland safety guardrails.
 - [Makefile](Makefile): Kernel, 18 Ring-3 GCC ELF64 coreutils, ISO image, ASan/UBSan host tests, and QEMU runners.
 - [include/ncos.h](include/ncos.h): Kernel-wide types, syscall numbers (`SYS_GETPPID`, `SYS_PS`, POSIX I/O, IPC, AI, SHM, signals), and subsystem declarations.
