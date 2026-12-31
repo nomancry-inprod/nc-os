@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include "ncos.h"
 #include "q16.h"
@@ -369,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.12.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.13.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -386,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.12.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.13.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -425,7 +426,7 @@ static void test_elf64_and_net(void) {
             assert(kstrncmp(hresp, "HTTP/1.0 200 OK", 15U) == 0);
             assert(net_http_handle_request("GET /nope HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
             assert(kstrncmp(hresp, "HTTP/1.0 404 Not Found", 22U) == 0);
-            assert(net_http_handle_request("POST /status HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
+            assert(net_http_handle_request("DELETE /status HTTP/1.0\r\n\r\n", hresp, sizeof(hresp)) > 0U);
             assert(kstrncmp(hresp, "HTTP/1.0 405 Method", 19U) == 0);
         }
     }
@@ -604,6 +605,38 @@ static void test_wx_and_posix_fd(void) {
         assert(elen > 200U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
     }
 
+    /* 7. HTTP/1.0 POST /remember, POST /train, GET /ui & 405/400 negative cases */
+    {
+        char hresp[1280];
+        size_t hlen;
+        ai_mem_hit_t hit;
+
+        hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
+        assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.13.0") != NULL);
+
+        hlen = net_http_handle_request(
+            "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
+            hresp, sizeof(hresp));
+        assert(hlen > 0U && strstr(hresp, "200 OK") != NULL && strstr(hresp, "\"stored\":true") != NULL);
+        assert(ai_mem_recall("alpha vector", &hit) && strstr(hit.text, "http_post_fact_alpha_vector") != NULL);
+
+        hlen = net_http_handle_request("POST /remember HTTP/1.0\r\nContent-Length: 0\r\n\r\n", hresp, sizeof(hresp));
+        assert(hlen > 0U && strstr(hresp, "400 Bad Request") != NULL);
+
+        hlen = net_http_handle_request(
+            "POST /train HTTP/1.0\r\nContent-Length: 24\r\n\r\nMEM_DIAG http_heap_probe",
+            hresp, sizeof(hresp));
+        assert(hlen > 0U && strstr(hresp, "200 OK") != NULL && strstr(hresp, "\"trained\":true") != NULL);
+
+        hlen = net_http_handle_request(
+            "POST /train HTTP/1.0\r\nContent-Length: 11\r\n\r\nBAD_INTENT x",
+            hresp, sizeof(hresp));
+        assert(hlen > 0U && strstr(hresp, "400 Bad Request") != NULL);
+
+        hlen = net_http_handle_request("DELETE /status HTTP/1.0\r\n\r\n", hresp, sizeof(hresp));
+        assert(hlen > 0U && strstr(hresp, "405 Method Not Allowed") != NULL);
+    }
 }
 
 int main(void) {

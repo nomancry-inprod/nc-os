@@ -688,37 +688,164 @@ static size_t append_json_safe(char *dst, size_t cap, size_t pos, const char *s)
     return pos;
 }
 
-static size_t build_http_json(char *resp, size_t cap, const char *status, const char *body) {
+static size_t build_http_response(char *resp, size_t cap, const char *status,
+                                  const char *content_type, const char *body) {
     size_t pos = 0U;
     size_t blen = kstrlen(body);
     pos = append_str(resp, cap, pos, "HTTP/1.0 ");
     pos = append_str(resp, cap, pos, status);
-    pos = append_str(resp, cap, pos, "\r\nContent-Type: application/json\r\nContent-Length: ");
+    pos = append_str(resp, cap, pos, "\r\nContent-Type: ");
+    pos = append_str(resp, cap, pos, content_type);
+    pos = append_str(resp, cap, pos, "\r\nContent-Length: ");
     pos = append_u64(resp, cap, pos, (uint64_t)blen);
     pos = append_str(resp, cap, pos, "\r\nConnection: close\r\n\r\n");
     pos = append_str(resp, cap, pos, body);
     return pos;
 }
 
+static size_t build_http_json(char *resp, size_t cap, const char *status, const char *body) {
+    return build_http_response(resp, cap, status, "application/json", body);
+}
+
+static const char *find_http_body(const char *req) {
+    size_t i;
+    for (i = 0U; req[i] != '\0'; i++) {
+        if (req[i] == '\r' && req[i + 1U] == '\n' &&
+            req[i + 2U] == '\r' && req[i + 3U] == '\n') {
+            return req + i + 4U;
+        }
+        if (req[i] == '\n' && req[i + 1U] == '\n') {
+            return req + i + 2U;
+        }
+    }
+    return NULL;
+}
+
+static void trim_http_body(const char *src, char *dst, size_t cap) {
+    size_t len = 0U;
+    if (!dst || cap == 0U) {
+        return;
+    }
+    dst[0] = '\0';
+    if (!src) {
+        return;
+    }
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') {
+        src++;
+    }
+    while (src[len] != '\0' && len + 1U < cap) {
+        dst[len] = src[len];
+        len++;
+    }
+    while (len > 0U && (dst[len - 1U] == ' ' || dst[len - 1U] == '\t' ||
+                        dst[len - 1U] == '\r' || dst[len - 1U] == '\n')) {
+        len--;
+    }
+    dst[len] = '\0';
+}
+
 size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
     char path[192];
-    char body[384];
+    char body[960];
+    bool is_post = false;
+    const char *path_start;
     size_t i = 0U;
     size_t pos = 0U;
 
     if (!req || !resp || resp_cap < 128U) {
         return 0U;
     }
-    if (kstrncmp(req, "GET ", 4U) != 0) {
+    if (kstrncmp(req, "GET ", 4U) == 0) {
+        path_start = req + 4U;
+    } else if (kstrncmp(req, "POST ", 5U) == 0) {
+        is_post = true;
+        path_start = req + 5U;
+    } else {
         return build_http_json(resp, resp_cap, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n");
     }
-    req += 4U;
-    while (req[i] != '\0' && req[i] != ' ' && req[i] != '\r' && req[i] != '\n' && i + 1U < sizeof(path)) {
-        path[i] = req[i];
+    while (path_start[i] != '\0' && path_start[i] != ' ' &&
+           path_start[i] != '\r' && path_start[i] != '\n' && i + 1U < sizeof(path)) {
+        path[i] = path_start[i];
         i++;
     }
     path[i] = '\0';
     body[0] = '\0';
+
+    if (is_post) {
+        char req_body[192];
+        trim_http_body(find_http_body(req), req_body, sizeof(req_body));
+        if (kstrcmp(path, "/remember") == 0) {
+            if (req_body[0] == '\0' || !ai_mem_remember(req_body)) {
+                return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"empty_or_full\"}\n");
+            }
+            {
+                bool persisted = false;
+#ifndef NCOS_HOST_TEST
+                persisted = ai_mem_persist_disk();
+#endif
+                pos = append_str(body, sizeof(body), pos, "{\"stored\":true,\"count\":");
+                pos = append_u64(body, sizeof(body), pos, (uint64_t)ai_mem_count());
+                pos = append_str(body, sizeof(body), pos, ",\"persisted\":");
+                pos = append_str(body, sizeof(body), pos, persisted ? "true}\n" : "false}\n");
+                return build_http_json(resp, resp_cap, "200 OK", body);
+            }
+        }
+        if (kstrcmp(path, "/train") == 0) {
+            char iname[32];
+            size_t ilen = 0U;
+            const char *phrase;
+            ai_intent_t target;
+            while (req_body[ilen] != '\0' && req_body[ilen] != ' ' && req_body[ilen] != '\t' && ilen + 1U < sizeof(iname)) {
+                iname[ilen] = req_body[ilen];
+                ilen++;
+            }
+            iname[ilen] = '\0';
+            phrase = req_body + ilen;
+            while (*phrase == ' ' || *phrase == '\t') {
+                phrase++;
+            }
+            if (!ai_parse_intent(iname, &target) || *phrase == '\0' || !ai_train_sample(target, phrase, 8U)) {
+                return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"invalid_train_payload\"}\n");
+            }
+            pos = append_str(body, sizeof(body), pos, "{\"trained\":true,\"intent\":\"");
+            pos = append_str(body, sizeof(body), pos, ai_intent_name(target));
+            pos = append_str(body, sizeof(body), pos, "\"}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
+        return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
+    }
+
+    if (kstrcmp(path, "/ui") == 0) {
+        kheap_stats_t hs;
+        pmm_stats_t ps;
+        kheap_get_stats(&hs);
+        pmm_get_stats(&ps);
+        pos = append_str(body, sizeof(body), pos,
+            "<!doctype html><html><head><meta charset=utf-8><title>NC-OS v" NCOS_VERSION "</title>"
+            "<style>body{font-family:monospace;background:#0d1117;color:#c9d1d9;margin:2rem}"
+            "h1{color:#58a6ff}.k{color:#7ee787}a{color:#79c0ff}</style></head><body>"
+            "<h1>NC-OS v" NCOS_VERSION " (" NCOS_ARCH " Bare-Metal AI Kernel)</h1><ul>");
+#ifndef NCOS_HOST_TEST
+        pos = append_str(body, sizeof(body), pos, "<li>Uptime: <span class=k>");
+        pos = append_u64(body, sizeof(body), pos, pit_uptime_ms());
+        pos = append_str(body, sizeof(body), pos, " ms</span> | Tasks: <span class=k>");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)sched_active_count());
+        pos = append_str(body, sizeof(body), pos, "</span> | Preempt SW: <span class=k>");
+        pos = append_u64(body, sizeof(body), pos, sched_preempt_switches());
+        pos = append_str(body, sizeof(body), pos, "</span></li>");
+#endif
+        pos = append_str(body, sizeof(body), pos, "<li>KHeap Used: <span class=k>");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)hs.used_bytes);
+        pos = append_str(body, sizeof(body), pos, " B</span> | PMM Free: <span class=k>");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)ps.free_pages);
+        pos = append_str(body, sizeof(body), pos, " pages</span> | RAG Facts: <span class=k>");
+        pos = append_u64(body, sizeof(body), pos, (uint64_t)ai_mem_count());
+        pos = append_str(body, sizeof(body), pos,
+            "</span></li></ul><p>API: <a href=/status>/status</a> | "
+            "<a href=/ask?q=check+memory>/ask</a> | <a href=/xform?q=bare+metal+ai>/xform</a> | "
+            "POST /remember, POST /train</p></body></html>\n");
+        return build_http_response(resp, resp_cap, "200 OK", "text/html; charset=utf-8", body);
+    }
 
     if (kstrcmp(path, "/") == 0 || kstrcmp(path, "/status") == 0) {
         kheap_stats_t hs;
@@ -805,6 +932,33 @@ static uint64_t      g_rpc_handled   = 0U;
 static uint64_t      g_http_handled  = 0U;
 static uint32_t      g_tcp_conns     = 0U;
 static uint32_t      g_tcp_srv_seq   = 0x4E430001U;
+static bool          g_post_pending  = false;
+static uint16_t      g_post_port     = 0U;
+static char          g_post_buf[768];
+static size_t        g_post_len      = 0U;
+static size_t        g_post_need     = 0U;
+
+static size_t parse_content_length(const char *hdr, size_t hdr_len) {
+    size_t i;
+    for (i = 0U; i + 15U < hdr_len; i++) {
+        if ((hdr[i] == 'C' || hdr[i] == 'c') &&
+            (hdr[i + 1U] == 'o' || hdr[i + 1U] == 'O') &&
+            (hdr[i + 8U] == 'L' || hdr[i + 8U] == 'l') &&
+            hdr[i + 14U] == ':') {
+            const char *p = hdr + i + 15U;
+            size_t val = 0U;
+            while (*p == ' ' || *p == '\t') {
+                p++;
+            }
+            while (*p >= '0' && *p <= '9') {
+                val = val * 10U + (size_t)(*p - '0');
+                p++;
+            }
+            return val;
+        }
+    }
+    return 0U;
+}
 
 uint64_t net_rpc_handled_count(void) {
     return g_rpc_handled;
@@ -816,7 +970,7 @@ uint64_t net_http_handled_count(void) {
 
 void net_rpc_poll_once(void) {
     static uint8_t rx[1600];
-    static uint8_t tx[1024];
+    static uint8_t tx[1514];
     size_t rx_len = 0U;
     uint8_t my_mac[6];
     uint8_t sender_mac[6];
@@ -873,21 +1027,76 @@ void net_rpc_poll_once(void) {
                 (void)virtio_net_send(tx, tlen);
             }
         } else if (tpkt.payload_len > 0U) {
-            char hresp[640];
-            size_t hlen = net_http_handle_request((const char *)tpkt.payload, hresp, sizeof(hresp));
-            if (hlen > 0U) {
-                size_t tlen = net_build_tcp(tx, sizeof(tx),
-                                            my_mac, tpkt.src_mac,
-                                            g_guest_ip, tpkt.src_ip,
-                                            NET_HTTP_PORT, tpkt.src_port,
-                                            g_tcp_srv_seq,
-                                            tpkt.seq + (uint32_t)tpkt.payload_len,
-                                            (uint8_t)(TCP_FLAG_PSH | TCP_FLAG_ACK | TCP_FLAG_FIN),
-                                            (const uint8_t *)hresp, hlen);
-                g_tcp_srv_seq += (uint32_t)hlen + 1U;
-                if (tlen > 0U) {
-                    (void)virtio_net_send(tx, tlen);
-                    g_http_handled++;
+            static char hresp[1280];
+            const char *req_ptr = (const char *)tpkt.payload;
+            if (g_post_pending && tpkt.src_port == g_post_port) {
+                size_t copy = tpkt.payload_len;
+                if (g_post_len + copy >= sizeof(g_post_buf)) {
+                    copy = sizeof(g_post_buf) - 1U - g_post_len;
+                }
+                if (copy > 0U) {
+                    kmemcpy(g_post_buf + g_post_len, tpkt.payload, copy);
+                    g_post_len += copy;
+                    g_post_buf[g_post_len] = '\0';
+                }
+                if (g_post_len < g_post_need && g_post_len + 1U < sizeof(g_post_buf)) {
+                    size_t alen = net_build_tcp(tx, sizeof(tx), my_mac, tpkt.src_mac,
+                                                g_guest_ip, tpkt.src_ip, NET_HTTP_PORT, tpkt.src_port,
+                                                g_tcp_srv_seq, tpkt.seq + (uint32_t)tpkt.payload_len,
+                                                TCP_FLAG_ACK, NULL, 0U);
+                    if (alen > 0U) {
+                        (void)virtio_net_send(tx, alen);
+                    }
+                    return;
+                }
+                g_post_pending = false;
+                req_ptr = g_post_buf;
+            } else if (kstrncmp((const char *)tpkt.payload, "POST ", 5U) == 0) {
+                const char *bptr = find_http_body((const char *)tpkt.payload);
+                size_t clen = parse_content_length((const char *)tpkt.payload, tpkt.payload_len);
+                if (bptr && clen > 0U) {
+                    size_t hdr_bytes = (size_t)(bptr - (const char *)tpkt.payload);
+                    size_t have_body = (tpkt.payload_len > hdr_bytes) ? (tpkt.payload_len - hdr_bytes) : 0U;
+                    if (have_body < clen && hdr_bytes + clen < sizeof(g_post_buf)) {
+                        size_t copy = tpkt.payload_len;
+                        if (copy >= sizeof(g_post_buf)) {
+                            copy = sizeof(g_post_buf) - 1U;
+                        }
+                        kmemcpy(g_post_buf, tpkt.payload, copy);
+                        g_post_buf[copy] = '\0';
+                        g_post_len = copy;
+                        g_post_need = hdr_bytes + clen;
+                        g_post_port = tpkt.src_port;
+                        g_post_pending = true;
+                        {
+                            size_t alen = net_build_tcp(tx, sizeof(tx), my_mac, tpkt.src_mac,
+                                                        g_guest_ip, tpkt.src_ip, NET_HTTP_PORT, tpkt.src_port,
+                                                        g_tcp_srv_seq, tpkt.seq + (uint32_t)tpkt.payload_len,
+                                                        TCP_FLAG_ACK, NULL, 0U);
+                            if (alen > 0U) {
+                                (void)virtio_net_send(tx, alen);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            {
+                size_t hlen = net_http_handle_request(req_ptr, hresp, sizeof(hresp));
+                if (hlen > 0U) {
+                    size_t tlen = net_build_tcp(tx, sizeof(tx),
+                                                my_mac, tpkt.src_mac,
+                                                g_guest_ip, tpkt.src_ip,
+                                                NET_HTTP_PORT, tpkt.src_port,
+                                                g_tcp_srv_seq,
+                                                tpkt.seq + (uint32_t)tpkt.payload_len,
+                                                (uint8_t)(TCP_FLAG_PSH | TCP_FLAG_ACK | TCP_FLAG_FIN),
+                                                (const uint8_t *)hresp, hlen);
+                    g_tcp_srv_seq += (uint32_t)hlen + 1U;
+                    if (tlen > 0U) {
+                        (void)virtio_net_send(tx, tlen);
+                        g_http_handled++;
+                    }
                 }
             }
         } else if ((tpkt.flags & TCP_FLAG_FIN) != 0U) {

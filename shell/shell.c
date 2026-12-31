@@ -177,13 +177,14 @@ static void cmd_help(void) {
     kputs("  spawn <name> | kill <pid>  - Spawn/terminate background AI agent tasks\n");
     kputs("  yield                      - Trigger context switch\n");
     kputs("  ipc <send|recv|stats>      - Kernel IPC mailbox bus\n");
-    kputs("  ls | cat | write | rm      - In-memory RamFS operations\n");
+    kputs("  pwd | cd | mkdir | ls [-a] - Hierarchical RamFS directory navigation\n");
+    kputs("  cat | write | rm | grep|wc - RamFS file I/O, search & line/word/byte count\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
     kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
-    kputs("  ring3                      - Load ELF64 in isolated CR3 & run Ring-3 (CPL=3)\n");
+    kputs("  ring3 [hello|fsio|fault|brk|pipe|mp] - Run Ring-3 ELF64 (CR3/W^X/brk/pipe/mp)\n");
     kputs("  preempt                    - Prove hardware IRQ0 preemption of non-yielding hog\n");
-    kputs("  mkbin <hello|probe> <file> - Install Ring-3 ELF64 binary onto NCFS disk\n");
+    kputs("  mkbin <hello|probe|fsio|pipe|fault> <file> - Install Ring-3 ELF64 onto NCFS\n");
     kputs("  exec <file>                - Load & run Ring-3 ELF64 from NCFS in isolated CR3\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
@@ -291,23 +292,223 @@ static void cmd_ps(bool show_ticks) {
     }
 }
 
-static void cmd_ls(void) {
+static bool str_contains_sub(const char *hay, size_t hay_len, const char *needle) {
+    size_t nlen = kstrlen(needle);
+    size_t i;
+    if (nlen == 0U || nlen > hay_len) {
+        return false;
+    }
+    for (i = 0U; i + nlen <= hay_len; i++) {
+        if (kmemcmp(hay + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_direct_child(const char *dir, const char *item_path, const char **out_name) {
+    size_t dlen = kstrlen(dir);
+    const char *rel;
+    size_t j;
+    if (kstrcmp(dir, "/") == 0) {
+        if (item_path[0] != '/' || item_path[1] == '\0') {
+            return false;
+        }
+        rel = item_path + 1U;
+    } else {
+        if (kstrncmp(item_path, dir, dlen) != 0 || item_path[dlen] != '/' || item_path[dlen + 1U] == '\0') {
+            return false;
+        }
+        rel = item_path + dlen + 1U;
+    }
+    for (j = 0U; rel[j] != '\0'; j++) {
+        if (rel[j] == '/') {
+            return false;
+        }
+    }
+    *out_name = rel;
+    return true;
+}
+
+static void cmd_ls(const char *args) {
     ramfs_stat_t items[RAMFS_MAX_FILES];
     size_t n = ramfs_list(items, RAMFS_MAX_FILES);
     size_t i;
-    for (i = 0; i < n; i++) {
-        if (items[i].is_dir) {
-            kputs("[DIR] ");
-            kputs(items[i].path);
-            kputs("/\n");
-        } else {
-            kputs(items[i].readonly ? "[RO]  " : "[RW]  ");
-            kputs(items[i].path);
-            kputs(" (");
-            kprint_u64(items[i].size);
-            kputs(" bytes)\n");
+    char arg[RAMFS_MAX_PATH];
+    char target[RAMFS_MAX_PATH];
+    bool show_all = false;
+    size_t shown = 0U;
+
+    arg[0] = '\0';
+    if (args && *args != '\0') {
+        next_token(args, arg, sizeof(arg));
+        if (kstrcmp(arg, "-a") == 0) {
+            show_all = true;
         }
     }
+
+    if (show_all) {
+        for (i = 0U; i < n; i++) {
+            if (items[i].is_dir) {
+                kputs("[DIR] ");
+                kputs(items[i].path);
+                kputs("/\n");
+            } else {
+                kputs(items[i].readonly ? "[RO]  " : "[RW]  ");
+                kputs(items[i].path);
+                kputs(" (");
+                kprint_u64(items[i].size);
+                kputs(" bytes)\n");
+            }
+        }
+        return;
+    }
+
+    if (arg[0] == '\0') {
+        kstrncpy(target, g_cwd, sizeof(target));
+    } else {
+        normalize_ramfs_path(arg, target, sizeof(target));
+    }
+
+    if (!ramfs_is_dir(target)) {
+        ramfs_stat_t st;
+        if (ramfs_stat(target, &st)) {
+            kputs(st.readonly ? "[RO]  " : "[RW]  ");
+            kputs(st.path);
+            kputs(" (");
+            kprint_u64(st.size);
+            kputs(" bytes)\n");
+            return;
+        }
+        kputs("[error] ls: not found: ");
+        kputs(arg);
+        kputs("\n");
+        return;
+    }
+
+    for (i = 0U; i < n; i++) {
+        const char *name = NULL;
+        if (is_direct_child(target, items[i].path, &name)) {
+            if (items[i].is_dir) {
+                kputs("[DIR] ");
+                kputs(name);
+                kputs("/\n");
+            } else {
+                kputs(items[i].readonly ? "[RO]  " : "[RW]  ");
+                kputs(name);
+                kputs(" (");
+                kprint_u64(items[i].size);
+                kputs(" bytes)\n");
+            }
+            shown++;
+        }
+    }
+    if (shown == 0U) {
+        kputs("(empty)\n");
+    }
+}
+
+static void cmd_grep(const char *args) {
+    char pat[64];
+    char raw[RAMFS_MAX_PATH];
+    char path[RAMFS_MAX_PATH];
+    char buf[RAMFS_MAX_CONTENT];
+    size_t plen = next_token(args, pat, sizeof(pat));
+    const char *rest = skip_spaces(args + plen);
+    size_t len = 0U;
+    size_t pos = 0U;
+    uint64_t line_no = 1U;
+    uint64_t hits = 0U;
+
+    next_token(rest, raw, sizeof(raw));
+    if (pat[0] == '\0' || raw[0] == '\0') {
+        kputs("[error] usage: grep <pattern> <file>\n");
+        return;
+    }
+    normalize_ramfs_path(raw, path, sizeof(path));
+    if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+        kputs("[error] grep: file not found: ");
+        kputs(raw);
+        kputs("\n");
+        return;
+    }
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && buf[pos] != '\n') {
+            pos++;
+        }
+        {
+            size_t llen = pos - start;
+            if (str_contains_sub(buf + start, llen, pat)) {
+                size_t j;
+                kputs("L");
+                kprint_u64(line_no);
+                kputs(": ");
+                for (j = 0U; j < llen; j++) {
+                    kputc(buf[start + j]);
+                }
+                kputs("\n");
+                hits++;
+            }
+        }
+        if (pos < len && buf[pos] == '\n') {
+            pos++;
+        }
+        line_no++;
+    }
+    if (hits == 0U) {
+        kputs("[grep] no matches in ");
+        kputs(path);
+        kputs("\n");
+    }
+}
+
+static void cmd_wc(const char *args) {
+    char raw[RAMFS_MAX_PATH];
+    char path[RAMFS_MAX_PATH];
+    char buf[RAMFS_MAX_CONTENT];
+    size_t len = 0U;
+    size_t i;
+    uint64_t lines = 0U;
+    uint64_t words = 0U;
+    bool in_word = false;
+
+    next_token(args, raw, sizeof(raw));
+    if (raw[0] == '\0') {
+        kputs("[error] usage: wc <file>\n");
+        return;
+    }
+    normalize_ramfs_path(raw, path, sizeof(path));
+    if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+        kputs("[error] wc: file not found: ");
+        kputs(raw);
+        kputs("\n");
+        return;
+    }
+    for (i = 0U; i < len; i++) {
+        char c = buf[i];
+        if (c == '\n') {
+            lines++;
+        }
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            in_word = false;
+        } else if (!in_word) {
+            in_word = true;
+            words++;
+        }
+    }
+    if (len > 0U && buf[len - 1U] != '\n') {
+        lines++;
+    }
+    kputs("[wc] lines=");
+    kprint_u64(lines);
+    kputs(" words=");
+    kprint_u64(words);
+    kputs(" bytes=");
+    kprint_u64((uint64_t)len);
+    kputs(" ");
+    kputs(path);
+    kputs("\n");
 }
 
 static void cmd_ipc(const char *args) {
@@ -827,7 +1028,7 @@ static void cmd_net(const char *args) {
         kprint_u64(NET_HTTP_PORT);
         kputs(" ip=10.0.2.15 handled=");
         kprint_u64(net_http_handled_count());
-        kputs(" routes=/status,/ask,/recall,/xform\n");
+        kputs(" routes=/ui,/status,/ask,/recall,/xform,POST:/remember,/train\n");
     } else {
         kputs("[error] usage: net <info|ping|rpc|http>\n");
     }
@@ -1062,7 +1263,7 @@ static void cmd_ai_ask(const char *query) {
             break;
         case INTENT_FS_HELP:
             kputs("[ai-action] RamFS mounted. Files currently stored:\n");
-            cmd_ls();
+            cmd_ls("-a");
             break;
         case INTENT_SCHED_INFO:
             cmd_ps(true);
@@ -1215,7 +1416,11 @@ static void execute_line(const char *line) {
             kputs("\n");
         }
     } else if (kstrcmp(cmd, "ls") == 0) {
-        cmd_ls();
+        cmd_ls(p);
+    } else if (kstrcmp(cmd, "grep") == 0) {
+        cmd_grep(p);
+    } else if (kstrcmp(cmd, "wc") == 0) {
+        cmd_wc(p);
     } else if (kstrcmp(cmd, "cat") == 0) {
         char raw[RAMFS_MAX_PATH];
         char path[RAMFS_MAX_PATH];
@@ -1370,7 +1575,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "rm",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "rm", "grep", "wc",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

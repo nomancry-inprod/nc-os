@@ -2,7 +2,7 @@
 
 Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict ISO C99 + x86_64 GAS Assembly**, with zero external libraries (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode) and verified end-to-end on QEMU x86_64.
 
-## Architecture (`v0.12.0`)
+## Architecture (`v0.13.0`)
 
 - **Boot & CPU (`arch/x86_64/`)**: Multiboot1 bootstrap → 4-level paging → 64-bit Long Mode, 64-bit GDT (Ring-0 + Ring-3 segments) + 16-byte TSS, 64-bit IDT + remapped 8259A PIC, 100 Hz 8254 PIT timer, PS/2 Keyboard (IRQ1), CMOS RTC UTC clock, and `int 0x80` software-interrupt syscall gate (DPL=3).
 - **Memory (`mm/`)**:
@@ -16,12 +16,12 @@ Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict 
   - Install and run standalone Ring-3 ELF64 binaries directly from persistent NCFS disk (`mkbin <hello|probe|fsio|fault> <file>`, `exec <file>`).
 - **Storage & Filesystems (`drivers/pci.c`, `drivers/virtio_blk.c`, `fs/`)**:
   - PCI Bus 0 enumerator + Legacy VirtIO-Blk driver (`0x1AF4:0x1001`).
-  - Hierarchical in-memory `RamFS` with directories (`/etc`, `/tmp`, `/bin`, `/home`, `mkdir`, `cd`, `pwd`), `..` traversal protection, and read-only guards.
+  - Hierarchical in-memory `RamFS` with directories (`/etc`, `/tmp`, `/bin`, `/home`, `mkdir`, `cd`, `pwd`, `cwd`-scoped `ls [path|-a]`, `grep`, `wc`), `..` traversal protection, and read-only guards.
   - Persistent CRC32-verified `NCFS` block filesystem (auto-mounts on boot, survives cold reboots).
 - **Networking, UDP AI-RPC & TCP HTTP/1.0 JSON Server (`drivers/virtio_net.c`, `net/net.c`)**:
   - Legacy VirtIO-Net PCI NIC driver (`0x1AF4:0x1000`, dual RX/TX virtqueues).
   - Ethernet + ARP client/responder + IPv4 + ICMP Echo (`net ping` → `10.0.2.2`) + RFC 768 UDP + RFC 793 TCP stack.
-  - Background daemon listening on `UDP 10.0.2.15:9000` (`PING`, `ASK`, `RECALL`, `REMEMBER`, `ATTN`, `XFORM`, `STATUS`) and `TCP 10.0.2.15:8080` HTTP/1.0 JSON API (`/status`, `/ask?q=...`, `/recall?q=...`, `/xform?q=...`).
+  - Background daemon listening on `UDP 10.0.2.15:9000` (`PING`, `ASK`, `RECALL`, `REMEMBER`, `ATTN`, `XFORM`, `STATUS`) and `TCP 10.0.2.15:8080` HTTP/1.0 Server (`GET /ui` bare-metal HTML dashboard, `GET /status`, `/ask?q=...`, `/recall?q=...`, `/xform?q=...`, `POST /remember` with VirtIO-Blk RAG persistence, and `POST /train` live online training, with multi-segment TCP POST reassembly).
 - **Pure-Integer Q16.16 AI Core (`ai/`)**:
   - `NC-MLP-Q16` (`64 → 16 ReLU → 6` + residual linear skip layer) with live online training (`ai train`) and CRC32 VirtIO-Blk persistence (`ai save` / `ai load`).
   - Single-Head Self-Attention (`ai attn`) and **2-Head Quantized Tiny Transformer Block** (`ai xform`: 2-head MHA + residual + Q16 LayerNorm + ReLU FFN).
