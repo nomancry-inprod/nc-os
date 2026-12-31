@@ -277,6 +277,110 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             return sched_kill((uint32_t)arg0) ? 1U : 0U;
         case SYS_DUP2:
             return (uint64_t)fd_dup2((int)arg0, (int)arg1);
+        case SYS_STAT: {
+            char kpath[RAMFS_MAX_PATH];
+            ramfs_stat_t st;
+            uint64_t fsz = 0U;
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            if (arg1 != 0U && is_user && !vmm_is_user_range_space(cur_vmm, arg1, sizeof(uint64_t), true)) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(kpath, (const char *)(uintptr_t)arg0, sizeof(kpath));
+            if (kstrncmp(kpath, "/mnt/ncfs/", 10U) == 0 && ncfs_is_mounted()) {
+                ncfs_stat_t nitems[NCFS_MAX_FILES];
+                size_t nn = ncfs_list(nitems, NCFS_MAX_FILES);
+                size_t i;
+                for (i = 0U; i < nn; i++) {
+                    if (kstrcmp(nitems[i].name, kpath + 10U) == 0) {
+                        fsz = (uint64_t)nitems[i].size;
+                        if (arg1 != 0U) {
+                            *(uint64_t *)(uintptr_t)arg1 = fsz;
+                        }
+                        return 1U;
+                    }
+                }
+                return 0U;
+            }
+            if (ramfs_is_dir(kpath)) {
+                if (arg1 != 0U) {
+                    *(uint64_t *)(uintptr_t)arg1 = 0U;
+                }
+                return 2U;
+            }
+            if (ramfs_stat(kpath, &st)) {
+                if (arg1 != 0U) {
+                    *(uint64_t *)(uintptr_t)arg1 = (uint64_t)st.size;
+                }
+                return st.is_dir ? 2U : 1U;
+            }
+            return 0U;
+        }
+        case SYS_LISTDIR: {
+            char kdir[RAMFS_MAX_PATH];
+            char *ubuf = (char *)(uintptr_t)arg1;
+            size_t cap = (size_t)arg2;
+            size_t pos = 0U;
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH) ||
+                cap < 2U || (is_user && !vmm_is_user_range_space(cur_vmm, arg1, cap, true))) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(kdir, (const char *)(uintptr_t)arg0, sizeof(kdir));
+            if (kstrcmp(kdir, "/mnt/ncfs") == 0) {
+                ncfs_stat_t nitems[NCFS_MAX_FILES];
+                size_t nn = ncfs_is_mounted() ? ncfs_list(nitems, NCFS_MAX_FILES) : 0U;
+                size_t i;
+                for (i = 0U; i < nn; i++) {
+                    size_t nl = kstrlen(nitems[i].name);
+                    if (pos + nl + 2U < cap) {
+                        kmemcpy(ubuf + pos, nitems[i].name, nl);
+                        pos += nl;
+                        ubuf[pos++] = '\n';
+                    }
+                }
+                ubuf[pos] = '\0';
+                return (uint64_t)pos;
+            }
+            if (!ramfs_is_dir(kdir)) {
+                return (uint64_t)(int64_t)-1;
+            }
+            {
+                ramfs_stat_t items[RAMFS_MAX_FILES];
+                size_t n = ramfs_list(items, RAMFS_MAX_FILES);
+                size_t dlen = kstrlen(kdir);
+                size_t i;
+                for (i = 0U; i < n; i++) {
+                    const char *p = items[i].path;
+                    const char *child = NULL;
+                    if (kstrcmp(kdir, "/") == 0) {
+                        if (p[0] == '/' && p[1] != '\0') {
+                            child = p + 1U;
+                        }
+                    } else if (kstrncmp(p, kdir, dlen) == 0 && p[dlen] == '/' && p[dlen + 1U] != '\0') {
+                        child = p + dlen + 1U;
+                    }
+                    if (child) {
+                        size_t j = 0U;
+                        bool direct = true;
+                        while (child[j] != '\0') {
+                            if (child[j] == '/') {
+                                direct = false;
+                                break;
+                            }
+                            j++;
+                        }
+                        if (direct && pos + j + 2U < cap) {
+                            kmemcpy(ubuf + pos, child, j);
+                            pos += j;
+                            ubuf[pos++] = '\n';
+                        }
+                    }
+                }
+            }
+            ubuf[pos] = '\0';
+            return (uint64_t)pos;
+        }
         default:
             return UINT64_MAX;
     }

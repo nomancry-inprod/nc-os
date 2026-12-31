@@ -25,6 +25,8 @@
 #define SYS_SPAWN        19U
 #define SYS_KILL         20U
 #define SYS_DUP2         21U
+#define SYS_STAT         22U
+#define SYS_LISTDIR      23U
 
 static inline uint64_t ncos_syscall0(uint64_t num) {
     uint64_t ret;
@@ -75,6 +77,18 @@ static inline int64_t  sys_kill(uint64_t pid) {
 }
 static inline int64_t  sys_dup2(int oldfd, int newfd) {
     return (int64_t)ncos_syscall2(SYS_DUP2, (uint64_t)oldfd, (uint64_t)newfd);
+}
+static inline int64_t  sys_open(const char *path, uint32_t flags) {
+    return (int64_t)ncos_syscall2(SYS_OPEN, (uint64_t)(uintptr_t)path, (uint64_t)flags);
+}
+static inline int64_t  sys_close(int fd) {
+    return (int64_t)ncos_syscall1(SYS_CLOSE, (uint64_t)fd);
+}
+static inline int64_t  sys_stat(const char *path, uint64_t *out_size) {
+    return (int64_t)ncos_syscall2(SYS_STAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)out_size);
+}
+static inline int64_t  sys_listdir(const char *dir, char *out_buf, size_t cap) {
+    return (int64_t)ncos_syscall3(SYS_LISTDIR, (uint64_t)(uintptr_t)dir, (uint64_t)(uintptr_t)out_buf, (uint64_t)cap);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);

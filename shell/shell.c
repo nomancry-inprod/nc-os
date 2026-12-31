@@ -192,6 +192,8 @@ static bool is_env_char(char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
 }
 
+static int64_t g_last_exit_code = 0;
+
 static void expand_env_vars(const char *src, char *dst, size_t cap) {
     size_t i = 0U;
     size_t out = 0U;
@@ -199,7 +201,15 @@ static void expand_env_vars(const char *src, char *dst, size_t cap) {
         return;
     }
     while (src[i] != '\0' && out + 1U < cap) {
-        if (src[i] == '$' && is_env_char(src[i + 1U])) {
+        if (src[i] == '$' && src[i + 1U] == '?') {
+            char rc_str[24];
+            size_t j = 0U;
+            ki64_to_str(g_last_exit_code, rc_str, sizeof(rc_str));
+            i += 2U;
+            while (rc_str[j] != '\0' && out + 1U < cap) {
+                dst[out++] = rc_str[j++];
+            }
+        } else if (src[i] == '$' && is_env_char(src[i + 1U])) {
             char key[ENV_KEY_MAX];
             size_t klen = 0U;
             const char *val;
@@ -1427,6 +1437,7 @@ static void cmd_ring3(const char *args) {
     vmm_destroy_user_space(&uspace);
     pmm_get_stats(&pmm_after);
 
+    g_last_exit_code = rc;
     kputs("[ring3] cr3=");
     kprint_hex(ucr3);
     kputs(" vaddr=");
@@ -1552,6 +1563,7 @@ static void cmd_exec(const char *args) {
         }
         if (!loaded) {
             kfree(elf_buf);
+            g_last_exit_code = 1;
             kputs("[error] executable not found or CRC32 corrupt: ");
             kputs(fname);
             kputs("\n");
@@ -1584,6 +1596,7 @@ static void cmd_exec(const char *args) {
     fd_reset_table();
     vmm_destroy_user_space(&uspace);
 
+    g_last_exit_code = rc;
     kputs("[exec] ");
     kputs(fname);
     kputs(" cr3=");
@@ -2021,6 +2034,42 @@ static void cmd_ai_natural(const char *query) {
     cmd_ai_ask(query);
 }
 
+
+static void cmd_test(const char *args) {
+    char t1[RAMFS_MAX_PATH];
+    char t2[RAMFS_MAX_PATH];
+    char t3[RAMFS_MAX_PATH];
+    size_t n1 = next_token(args, t1, sizeof(t1));
+    const char *r1 = skip_spaces(args + n1);
+    size_t n2 = next_token(r1, t2, sizeof(t2));
+    const char *r2 = skip_spaces(r1 + n2);
+
+    t3[0] = '\0';
+    (void)next_token(r2, t3, sizeof(t3));
+
+    if (kstrcmp(t1, "-f") == 0 && t2[0] != '\0') {
+        char path[RAMFS_MAX_PATH];
+        normalize_ramfs_path(t2, path, sizeof(path));
+        g_last_exit_code = vfs_exists_file(path) ? 0 : 1;
+        return;
+    }
+    if (kstrcmp(t1, "-d") == 0 && t2[0] != '\0') {
+        char path[RAMFS_MAX_PATH];
+        normalize_ramfs_path(t2, path, sizeof(path));
+        g_last_exit_code = ramfs_is_dir(path) ? 0 : 1;
+        return;
+    }
+    if (t1[0] != '\0' && kstrcmp(t2, "=") == 0) {
+        g_last_exit_code = (kstrcmp(t1, t3) == 0) ? 0 : 1;
+        return;
+    }
+    if (t1[0] != '\0' && kstrcmp(t2, "!=") == 0) {
+        g_last_exit_code = (kstrcmp(t1, t3) != 0) ? 0 : 1;
+        return;
+    }
+    g_last_exit_code = 1;
+}
+
 static void execute_single_cmd(const char *line) {
     const char *p = skip_spaces(line);
     char cmd[32];
@@ -2158,9 +2207,12 @@ static void execute_single_cmd(const char *line) {
         cmd_jobs();
     } else if (kstrcmp(cmd, "wait") == 0) {
         cmd_wait(p);
+    } else if (kstrcmp(cmd, "test") == 0) {
+        cmd_test(p);
     } else if (kstrcmp(cmd, "echo") == 0) {
         kputs(p);
         kputs("\n");
+        g_last_exit_code = 0;
     } else if (kstrcmp(cmd, "cp") == 0) {
         cmd_cp(p);
     } else if (kstrcmp(cmd, "mv") == 0) {
@@ -2319,6 +2371,7 @@ static void execute_single_cmd(const char *line) {
         } else if (g_ai_auto_route && *p != '\0') {
             cmd_ai_natural(skip_spaces(line));
         } else {
+            g_last_exit_code = 127;
             kputs("[error] unknown command: ");
             kputs(cmd);
             kputs(" (type 'help')\n");
@@ -2460,7 +2513,7 @@ static void launch_bg_job(const char *cmd_str) {
     kputs(")\n");
 }
 
-static void execute_line(const char *line) {
+static void execute_pipeline_or_cmd(const char *line) {
     const char *p = skip_spaces(line);
     char expanded[SHELL_LINE_MAX];
     char work[SHELL_LINE_MAX];
@@ -2612,6 +2665,82 @@ static void execute_line(const char *line) {
     execute_single_cmd(work);
 }
 
+typedef enum {
+    CHAIN_OP_NONE = 0,
+    CHAIN_OP_SEQ,
+    CHAIN_OP_AND,
+    CHAIN_OP_OR
+} chain_op_t;
+
+static void execute_line(const char *line) {
+    const char *p = skip_spaces(line);
+    char segs[8][SHELL_LINE_MAX];
+    chain_op_t ops[8];
+    size_t nsegs = 0U;
+    size_t i = 0U;
+    size_t seg_start = 0U;
+    size_t k;
+
+    if (*p == '\0') {
+        return;
+    }
+    if (p[0] == '?') {
+        execute_single_cmd(p);
+        return;
+    }
+
+    ops[0] = CHAIN_OP_NONE;
+    while (p[i] != '\0' && nsegs < 8U) {
+        chain_op_t found = CHAIN_OP_NONE;
+        size_t adv = 0U;
+        if (p[i] == ';') {
+            found = CHAIN_OP_SEQ;
+            adv = 1U;
+        } else if (p[i] == '&' && p[i + 1U] == '&') {
+            found = CHAIN_OP_AND;
+            adv = 2U;
+        } else if (p[i] == '|' && p[i + 1U] == '|') {
+            found = CHAIN_OP_OR;
+            adv = 2U;
+        }
+        if (found != CHAIN_OP_NONE) {
+            size_t slen = i - seg_start;
+            if (slen >= SHELL_LINE_MAX) slen = SHELL_LINE_MAX - 1U;
+            kmemcpy(segs[nsegs], p + seg_start, slen);
+            segs[nsegs][slen] = '\0';
+            nsegs++;
+            if (nsegs < 8U) {
+                ops[nsegs] = found;
+            }
+            i += adv;
+            seg_start = i;
+        } else {
+            i++;
+        }
+    }
+    if (nsegs < 8U) {
+        size_t slen = i - seg_start;
+        if (slen >= SHELL_LINE_MAX) slen = SHELL_LINE_MAX - 1U;
+        kmemcpy(segs[nsegs], p + seg_start, slen);
+        segs[nsegs][slen] = '\0';
+        nsegs++;
+    }
+
+    for (k = 0U; k < nsegs; k++) {
+        bool run = true;
+        if (k > 0U) {
+            if (ops[k] == CHAIN_OP_AND && g_last_exit_code != 0) {
+                run = false;
+            } else if (ops[k] == CHAIN_OP_OR && g_last_exit_code == 0) {
+                run = false;
+            }
+        }
+        if (run && *skip_spaces(segs[k]) != '\0') {
+            execute_pipeline_or_cmd(segs[k]);
+        }
+    }
+}
+
 static void shell_replace_line(char *line, size_t *len, const char *replacement) {
     while (*len > 0U) {
         (*len)--;
@@ -2625,7 +2754,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "spawndemo", "worker", "ugrep", "uwc",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
