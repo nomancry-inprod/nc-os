@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.22.0"
+#define NCOS_VERSION "0.23.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -216,6 +216,10 @@ typedef struct {
 void     sched_init(void);
 int      sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t priority);
 bool     sched_kill(uint32_t pid);
+bool     sched_send_signal(uint32_t pid, uint32_t sig);
+uint32_t sched_poll_signals(void);
+bool     sched_set_cwd(const char *path);
+const char *sched_get_cwd(void);
 void     sched_yield(void);
 void     sched_sleep_ms(uint64_t ms);
 bool     sched_is_alive(uint32_t pid);
@@ -261,7 +265,7 @@ bool ipc_recv(uint32_t dst_pid, ipc_msg_t *out);
 void ipc_get_stats(ipc_stats_t *out);
 
 /* ---- In-Memory Virtual Filesystem (fs/ramfs.c) ---- */
-#define RAMFS_MAX_FILES    32
+#define RAMFS_MAX_FILES    40
 #define RAMFS_MAX_PATH     48
 #define RAMFS_MAX_CONTENT  4096
 
@@ -437,6 +441,17 @@ bool   ai_mem_load_disk(void);
 #define SYS_LISTDIR      23U
 #define SYS_SHM_MAP      24U
 #define SYS_SHM_UNMAP    25U
+#define SYS_SIGSEND      26U
+#define SYS_SIGPOLL      27U
+#define SYS_CHDIR        28U
+#define SYS_GETCWD       29U
+#define SYS_MKDIR        30U
+#define SYS_UNLINK       31U
+
+#define SIG_INT          2U
+#define SIG_KILL         9U
+#define SIG_USR1         10U
+#define SIG_TERM         15U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U

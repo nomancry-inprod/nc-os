@@ -23,6 +23,8 @@ typedef struct {
     uint64_t     umode_saved_rsp;
     int64_t      exit_code;
     bool         has_exit_code;
+    uint32_t     sig_pending;
+    char         cwd[RAMFS_MAX_PATH];
     uint64_t     kstack_top;
     uint8_t      stack[TASK_STACK_SIZE] __attribute__((aligned(16)));
     uint8_t      irq_stack[TASK_IRQ_STACK_SIZE] __attribute__((aligned(16)));
@@ -45,6 +47,7 @@ void sched_init(void) {
     g_tasks[0].state      = TASK_RUNNING;
     g_tasks[0].priority   = 10U;
     g_tasks[0].switches   = 1U;
+    kstrncpy(g_tasks[0].cwd, "/", RAMFS_MAX_PATH);
     g_tasks[0].kstack_top = tss_default_rsp0();
     g_current             = 0;
     g_next_pid            = 1U;
@@ -83,6 +86,7 @@ int sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t prior
     g_tasks[slot].state      = TASK_READY;
     g_tasks[slot].priority   = priority;
     g_tasks[slot].switches   = 0U;
+    kstrncpy(g_tasks[slot].cwd, g_tasks[g_current].cwd[0] ? g_tasks[g_current].cwd : "/", RAMFS_MAX_PATH);
     g_tasks[slot].kstack_top = ((uint64_t)(uintptr_t)&g_tasks[slot].irq_stack[TASK_IRQ_STACK_SIZE]) & ~(uint64_t)0xFULL;
 
     sp = (uint64_t *)(void *)(&g_tasks[slot].stack[TASK_STACK_SIZE]);
@@ -318,6 +322,19 @@ bool sched_wait_pid_code(uint32_t pid, uint64_t timeout_ms, int64_t *out_code) {
     }
     start_ms = pit_uptime_ms();
     while (sched_is_alive(pid)) {
+        if (sched_current_pid() == 0U) {
+            char ic = 0;
+            if (serial_has_char()) {
+                ic = serial_getc_nonblock();
+            } else if (kbd_has_char()) {
+                ic = kbd_getc_nonblock();
+            }
+            if (ic == 0x03) {
+                kputs("^C\n");
+                (void)sched_kill(pid);
+                break;
+            }
+        }
         if (timeout_ms > 0U && (pit_uptime_ms() - start_ms) >= timeout_ms) {
             return false;
         }
@@ -329,6 +346,60 @@ bool sched_wait_pid_code(uint32_t pid, uint64_t timeout_ms, int64_t *out_code) {
 
 bool sched_wait_pid(uint32_t pid, uint64_t timeout_ms) {
     return sched_wait_pid_code(pid, timeout_ms, NULL);
+}
+
+bool sched_send_signal(uint32_t pid, uint32_t sig) {
+    size_t i;
+    uint64_t flags;
+    if (pid == 0U || sig == 0U || sig >= 32U) {
+        return false;
+    }
+    if (sig == SIG_KILL) {
+        return sched_kill(pid);
+    }
+    flags = irq_save_disable();
+    for (i = 1U; i < SCHED_MAX_TASKS; i++) {
+        if (g_tasks[i].pid == pid &&
+            (g_tasks[i].state == TASK_READY ||
+             g_tasks[i].state == TASK_RUNNING ||
+             g_tasks[i].state == TASK_SLEEPING)) {
+            g_tasks[i].sig_pending |= (1U << sig);
+            if (g_tasks[i].state == TASK_SLEEPING) {
+                g_tasks[i].state = TASK_READY;
+                g_tasks[i].wake_tick = 0U;
+            }
+            irq_restore(flags);
+            return true;
+        }
+    }
+    irq_restore(flags);
+    return false;
+}
+
+uint32_t sched_poll_signals(void) {
+    uint64_t flags = irq_save_disable();
+    uint32_t mask = g_tasks[g_current].sig_pending;
+    g_tasks[g_current].sig_pending = 0U;
+    irq_restore(flags);
+    return mask;
+}
+
+bool sched_set_cwd(const char *path) {
+    if (!path || path[0] != '/') {
+        return false;
+    }
+    if (kstrcmp(path, "/mnt/ncfs") != 0 && !ramfs_is_dir(path)) {
+        return false;
+    }
+    kstrncpy(g_tasks[g_current].cwd, path, RAMFS_MAX_PATH);
+    return true;
+}
+
+const char *sched_get_cwd(void) {
+    if (g_tasks[g_current].cwd[0] == '\0') {
+        return "/";
+    }
+    return g_tasks[g_current].cwd;
 }
 
 uint32_t sched_current_pid(void) {

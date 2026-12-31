@@ -386,6 +386,48 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         case SYS_SHM_UNMAP:
             vmm_shm_unmap(cur_vmm);
             return 0U;
+        case SYS_SIGSEND:
+            return sched_send_signal((uint32_t)arg0, (uint32_t)arg1) ? 1U : 0U;
+        case SYS_SIGPOLL:
+            return (uint64_t)sched_poll_signals();
+        case SYS_CHDIR: {
+            char kpath[RAMFS_MAX_PATH];
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(kpath, (const char *)(uintptr_t)arg0, sizeof(kpath));
+            return sched_set_cwd(kpath) ? 0U : (uint64_t)(int64_t)-1;
+        }
+        case SYS_GETCWD: {
+            const char *cwd = sched_get_cwd();
+            size_t cap = (size_t)arg1;
+            size_t len;
+            if (cap < 2U || (is_user && !vmm_is_user_range_space(cur_vmm, arg0, cap, true))) {
+                return SYS_EFAULT;
+            }
+            kstrncpy((char *)(uintptr_t)arg0, cwd, cap);
+            len = kstrlen((const char *)(uintptr_t)arg0);
+            return (uint64_t)len;
+        }
+        case SYS_MKDIR: {
+            char kpath[RAMFS_MAX_PATH];
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(kpath, (const char *)(uintptr_t)arg0, sizeof(kpath));
+            return ramfs_mkdir(kpath) ? 0U : (uint64_t)(int64_t)-1;
+        }
+        case SYS_UNLINK: {
+            char kpath[RAMFS_MAX_PATH];
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(kpath, (const char *)(uintptr_t)arg0, sizeof(kpath));
+            if (kstrncmp(kpath, "/mnt/ncfs/", 10U) == 0 && ncfs_is_mounted()) {
+                return ncfs_delete(kpath + 10U) ? 0U : (uint64_t)(int64_t)-1;
+            }
+            return ramfs_delete(kpath) ? 0U : (uint64_t)(int64_t)-1;
+        }
         default:
             return UINT64_MAX;
     }

@@ -680,7 +680,17 @@ static size_t append_json_safe(char *dst, size_t cap, size_t pos, const char *s)
         if (c == '"' || c == '\\') {
             c = '\'';
         }
-        if ((unsigned char)c >= 0x20U && (unsigned char)c < 0x7FU) {
+        if (c == '\n') {
+            if (pos + 2U < cap) {
+                dst[pos++] = '\\';
+                dst[pos++] = 'n';
+            }
+        } else if (c == '\t') {
+            if (pos + 2U < cap) {
+                dst[pos++] = '\\';
+                dst[pos++] = 't';
+            }
+        } else if ((unsigned char)c >= 0x20U && (unsigned char)c < 0x7FU) {
             dst[pos++] = c;
         }
     }
@@ -746,7 +756,7 @@ static void trim_http_body(const char *src, char *dst, size_t cap) {
 
 size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
     char path[192];
-    char body[960];
+    char body[1220];
     bool is_post = false;
     const char *path_start;
     size_t i = 0U;
@@ -866,8 +876,10 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
         pos = append_str(body, sizeof(body), pos,
             "</span></li></ul><p>API: <a href=/status>/status</a> | "
             "<a href=/ps>/ps</a> | <a href=/ls>/ls</a> | "
-            "<a href=/ask?q=check+memory>/ask</a> | <a href=/xform?q=bare+metal+ai>/xform</a> | "
-            "POST /remember, POST /train, POST /exec</p></body></html>\n");
+            "<a href=/ask?q=check+memory>/ask</a> | <a href=/xform?q=bare+metal+ai>/xform</a></p>"
+            "<form onsubmit=\"fetch('/exec',{method:'POST',body:c.value}).then(r=>r.json()).then(d=>o.textContent=d.output||d.error);return false\">"
+            "<input id=c size=40 value='uname' style='background:#161b22;color:#7ee787;border:1px solid #30363d;padding:4px'>"
+            "<button>Run</button></form><pre id=o style='background:#161b22;padding:8px;border:1px solid #30363d'></pre></body></html>\n");
         return build_http_response(resp, resp_cap, "200 OK", "text/html; charset=utf-8", body);
     }
 
@@ -1102,7 +1114,7 @@ void net_rpc_poll_once(void) {
                 (void)virtio_net_send(tx, tlen);
             }
         } else if (tpkt.payload_len > 0U) {
-            static char hresp[1280];
+            static char hresp[1400];
             const char *req_ptr = (const char *)tpkt.payload;
             if (g_post_pending && tpkt.src_port == g_post_port) {
                 size_t copy = tpkt.payload_len;

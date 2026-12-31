@@ -29,6 +29,22 @@
 #define SYS_LISTDIR      23U
 #define SYS_SHM_MAP      24U
 #define SYS_SHM_UNMAP    25U
+#define SYS_SIGSEND      26U
+#define SYS_SIGPOLL      27U
+#define SYS_CHDIR        28U
+#define SYS_GETCWD       29U
+#define SYS_MKDIR        30U
+#define SYS_UNLINK       31U
+
+#define SIG_INT          2U
+#define SIG_KILL         9U
+#define SIG_USR1         10U
+#define SIG_TERM         15U
+
+#define FD_O_RDONLY      0x00U
+#define FD_O_WRONLY      0x01U
+#define FD_O_CREAT       0x02U
+#define FD_O_TRUNC       0x04U
 
 static inline uint64_t ncos_syscall0(uint64_t num) {
     uint64_t ret;
@@ -97,6 +113,24 @@ static inline uint64_t sys_shm_map(uint32_t key) {
 }
 static inline void     sys_shm_unmap(void) {
     (void)ncos_syscall0(SYS_SHM_UNMAP);
+}
+static inline uint64_t sys_sigsend(uint64_t pid, uint32_t sig) {
+    return ncos_syscall2(SYS_SIGSEND, pid, (uint64_t)sig);
+}
+static inline uint32_t sys_sigpoll(void) {
+    return (uint32_t)ncos_syscall0(SYS_SIGPOLL);
+}
+static inline int64_t  sys_chdir(const char *path) {
+    return (int64_t)ncos_syscall1(SYS_CHDIR, (uint64_t)(uintptr_t)path);
+}
+static inline int64_t  sys_getcwd(char *buf, size_t cap) {
+    return (int64_t)ncos_syscall2(SYS_GETCWD, (uint64_t)(uintptr_t)buf, (uint64_t)cap);
+}
+static inline int64_t  sys_mkdir(const char *path) {
+    return (int64_t)ncos_syscall1(SYS_MKDIR, (uint64_t)(uintptr_t)path);
+}
+static inline int64_t  sys_unlink(const char *path) {
+    return (int64_t)ncos_syscall1(SYS_UNLINK, (uint64_t)(uintptr_t)path);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);

@@ -62,6 +62,8 @@ void ramfs_init(void) {
     ramfs_write("/bin/uls.elf", (const char *)g_user_bin_uls, g_user_bin_uls_len, true);
     ramfs_write("/bin/ucat.elf", (const char *)g_user_bin_ucat, g_user_bin_ucat_len, true);
     ramfs_write("/bin/shmdemo.elf", (const char *)g_user_bin_shmdemo, g_user_bin_shmdemo_len, true);
+    ramfs_write("/bin/usig.elf", (const char *)g_user_bin_usig, g_user_bin_usig_len, true);
+    ramfs_write("/bin/ufsmgr.elf", (const char *)g_user_bin_ufsmgr, g_user_bin_ufsmgr_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {
