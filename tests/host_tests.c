@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "ncos.h"
+#include "ncfs2.h"
 #include "q16.h"
 
 static void test_kstring_and_crc32(void) {
@@ -370,7 +371,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.27.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.28.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +388,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.27.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.28.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +614,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.27.0") != NULL && strstr(hresp, "fetch('/exec'") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.28.0") != NULL && strstr(hresp, "fetch('/exec'") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -846,6 +847,71 @@ static void test_wx_and_posix_fd(void) {
     }
 }
 
+#define VDISK2_SECTORS 4096U /* 2 MiB (>= 1 MiB base + 1 MiB NCFS v2 region) */
+static uint8_t g_vdisk2[VDISK2_SECTORS][512];
+
+static bool vdisk2_read(uint32_t lba, void *buf) {
+    if (lba >= VDISK2_SECTORS || !buf) {
+        return false;
+    }
+    memcpy(buf, g_vdisk2[lba], 512U);
+    return true;
+}
+
+static bool vdisk2_write(uint32_t lba, const void *buf) {
+    if (lba >= VDISK2_SECTORS || !buf) {
+        return false;
+    }
+    memcpy(g_vdisk2[lba], buf, 512U);
+    return true;
+}
+
+static void test_ncfs2(void) {
+    ncfs2_blk_ops_t ops;
+    ncfs2_stats_t s0, s1;
+    static uint8_t payload[12000];
+    static uint8_t readback[12000];
+    uint32_t rlen = 0U;
+    uint32_t i;
+
+    memset(g_vdisk2, 0, sizeof(g_vdisk2));
+    ops.read_sector = vdisk2_read;
+    ops.write_sector = vdisk2_write;
+    ncfs2_bind_ops(ops);
+
+    assert(ncfs2_format(VDISK2_SECTORS));
+    assert(ncfs2_is_mounted());
+    ncfs2_get_stats(&s0);
+    assert(s0.mounted && s0.free_blocks > 100U && s0.free_inodes > 100U);
+
+    /* Nested directories */
+    assert(ncfs2_mkdir("/etc"));
+    assert(ncfs2_mkdir("/etc/nc"));
+    assert(!ncfs2_mkdir("/etc/nc")); /* duplicate rejected */
+    assert(!ncfs2_mkdir("/etc/../bad")); /* traversal rejected */
+
+    /* Multi-block 12 KiB file (3 x 4 KiB blocks) + CRC32 verify */
+    for (i = 0U; i < sizeof(payload); i++) {
+        payload[i] = (uint8_t)((i * 37U + 13U) & 0xFFU);
+    }
+    assert(ncfs2_write_file("/etc/nc/model.bin", payload, sizeof(payload)));
+    assert(ncfs2_read_file("/etc/nc/model.bin", readback, sizeof(readback), &rlen));
+    assert(rlen == sizeof(payload));
+    assert(memcmp(payload, readback, sizeof(payload)) == 0);
+
+    /* Remount from backup superblock after corrupting primary SB */
+    g_vdisk2[NCFS2_BASE_SECTOR][0] ^= 0xFFU;
+    assert(ncfs2_mount());
+    assert(ncfs2_read_file("/etc/nc/model.bin", readback, sizeof(readback), &rlen));
+    assert(rlen == sizeof(payload));
+
+    /* Unlink reclaims all 3 data blocks + 1 inode */
+    assert(ncfs2_unlink("/etc/nc/model.bin"));
+    assert(!ncfs2_read_file("/etc/nc/model.bin", readback, sizeof(readback), &rlen));
+    ncfs2_get_stats(&s1);
+    assert(s1.free_inodes == s0.free_inodes - 2U); /* /etc + /etc/nc remain */
+}
+
 int main(void) {
     test_kstring_and_crc32();
     test_pmm();
@@ -854,8 +920,9 @@ int main(void) {
     test_ramfs();
     test_q16_ai_and_persistence();
     test_ncfs_and_vec_mem();
+    test_ncfs2();
     test_elf64_and_net();
     test_wx_and_posix_fd();
-    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, NCFS, CRC32, Q16 MLP, Self-Attention, RAG, ELF64, W^X+NX VMM, POSIX FD, ARP/ICMP/UDP/TCP/HTTP)\n");
+    printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, NCFS, NCFS2, CRC32, Q16 MLP, Self-Attention, RAG, ELF64, W^X+NX VMM, POSIX FD, ARP/ICMP/UDP/TCP/HTTP)\n");
     return 0;
 }

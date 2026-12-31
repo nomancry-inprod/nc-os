@@ -10,6 +10,34 @@
     .long MB_FLAGS
     .long MB_CHECKSUM
 
+/* Multiboot2 header requesting 1024x768x32 linear framebuffer (optional) */
+.set MB2_MAGIC,  0xE85250D6
+.set MB2_ARCH,   0
+.set MB2_LEN,    (mb2_header_end - mb2_header_start)
+.set MB2_CSUM,   -(MB2_MAGIC + MB2_ARCH + MB2_LEN)
+
+.section .multiboot2, "a"
+.align 8
+mb2_header_start:
+    .long MB2_MAGIC
+    .long MB2_ARCH
+    .long MB2_LEN
+    .long MB2_CSUM
+    /* Framebuffer tag (type=5, flags=1 optional, size=20) */
+    .align 8
+    .short 5
+    .short 1
+    .long 20
+    .long 1024
+    .long 768
+    .long 32
+    /* End tag (type=0, flags=0, size=8) */
+    .align 8
+    .short 0
+    .short 0
+    .long 8
+mb2_header_end:
+
 .section .bss
 .align 4096
 .global pml4_table

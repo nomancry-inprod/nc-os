@@ -1,6 +1,6 @@
 # AGENTS.md — `nomancry-inprod/nc-os`
 
-Bare-metal **x86_64 AI Operating System Kernel** (`v0.27.0`) built from scratch in **Strict ISO C99 + x86_64 GAS Assembly** (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode).
+Bare-metal **x86_64 AI Operating System Kernel** (`v0.28.0`) built from scratch in **Strict ISO C99 + x86_64 GAS Assembly** (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode).
 
 ## Build & Test Commands
 - `make clean && make all` — build kernel ELF, 21 Ring-3 GCC ELF64 coreutils in `/bin/`, and bootable ISO (`0 warnings / 0 errors`).

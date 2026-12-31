@@ -1,6 +1,7 @@
 #include "ncos.h"
 #include "io.h"
 #include "watchdog_heal.h"
+#include "multiboot2.h"
 
 void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr);
 
@@ -200,9 +201,16 @@ static void boot_summary(bool watchdog, bool daemon) {
 void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     bool watchdog;
     bool daemon;
+    uint32_t fb_w = 0U, fb_h = 0U, fb_bpp = 0U;
     serial_init();
     vga_init();
+    (void)multiboot2_init_fb(mb_magic, mb_info_addr, &fb_w, &fb_h, &fb_bpp);
     boot_banner();
+    if (fb_w > 0U && fb_h > 0U) {
+        kansi("  \x1b[38;5;51m\xe2\x97\x86 \x1b[38;5;250m[init] Multiboot2 LFB ready (");
+        kprint_u64(fb_w); kputc('x'); kprint_u64(fb_h); kputc('x'); kprint_u64(fb_bpp);
+        kputs(")\n" ANSI_RESET);
+    }
     boot_magic = mb_magic;
     boot_info = mb_info_addr;
 

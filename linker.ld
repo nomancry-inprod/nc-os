@@ -9,6 +9,10 @@ SECTIONS {
         KEEP(*(.multiboot))
     }
 
+    .multiboot2 ALIGN(8) : {
+        KEEP(*(.multiboot2))
+    }
+
     .text ALIGN(4096) : {
         *(.text.boot)
         *(.text*)

@@ -33,6 +33,7 @@ C_SRCS := \
 	kernel/fd.c \
 	kernel/syscall.c \
 	kernel/cap.c \
+	kernel/multiboot2.c \
 	kernel/elf_loader.c \
 	arch/x86_64/gdt_tss.c \
 	arch/x86_64/idt.c \
@@ -50,6 +51,7 @@ C_SRCS := \
 	sched/sched.c \
 	fs/ramfs.c \
 	fs/ncfs.c \
+	fs/ncfs2.c \
 	ai/neuro_core.c \
 	ai/tiny_attn.c \
 	ai/vec_mem.c \
@@ -120,7 +122,7 @@ iso: $(KERNEL_ISO)
 $(KERNEL_ISO): $(KERNEL_ELF)
 	@mkdir -p $(ISO_DIR)/boot/grub
 	cp $(KERNEL_ELF) $(ISO_DIR)/boot/ncos.elf
-	printf 'serial --unit=0 --speed=115200\nterminal_input serial console\nterminal_output serial console\nset timeout=0\nset default=0\nmenuentry "NC-OS x86_64 AI Kernel" {\n    multiboot /boot/ncos.elf\n    boot\n}\n' > $(ISO_DIR)/boot/grub/grub.cfg
+	printf 'serial --unit=0 --speed=115200\nterminal_input serial console\nterminal_output serial console\nset timeout=0\nset default=0\nmenuentry "NC-OS x86_64 AI Kernel" {\n    multiboot2 /boot/ncos.elf\n    boot\n}\n' > $(ISO_DIR)/boot/grub/grub.cfg
 	grub-mkrescue -o $@ $(ISO_DIR) 2>/dev/null
 
 $(DISK_IMG):
@@ -144,6 +146,7 @@ test-host: $(USER_BINS_H)
 		mm/kheap.c \
 		fs/ramfs.c \
 		fs/ncfs.c \
+		fs/ncfs2.c \
 		ai/neuro_core.c \
 		ai/tiny_attn.c \
 		ai/vec_mem.c \
