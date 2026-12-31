@@ -58,6 +58,7 @@ void ramfs_init(void) {
     ramfs_write("/bin/worker.elf", (const char *)g_user_bin_worker, g_user_bin_worker_len, true);
     ramfs_write("/bin/spawndemo.elf", (const char *)g_user_bin_spawndemo, g_user_bin_spawndemo_len, true);
     ramfs_write("/bin/ugrep.elf", (const char *)g_user_bin_ugrep, g_user_bin_ugrep_len, true);
+    ramfs_write("/bin/uwc.elf", (const char *)g_user_bin_uwc, g_user_bin_uwc_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {

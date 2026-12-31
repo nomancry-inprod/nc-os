@@ -127,6 +127,7 @@ bool sched_kill(uint32_t pid) {
                 vmm_destroy_user_space(g_tasks[i].vmm);
                 g_tasks[i].vmm = NULL;
             }
+            fd_cleanup_pid(pid);
             g_tasks[i].exit_code = -9;
             g_tasks[i].has_exit_code = true;
             g_tasks[i].state = TASK_ZOMBIE;

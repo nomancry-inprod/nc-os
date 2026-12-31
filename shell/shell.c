@@ -114,6 +114,7 @@ static const char *g_stdin_buf = NULL;
 static size_t      g_stdin_len = 0U;
 static bool        g_stdin_active = false;
 static char        g_pipe_buf[2048];
+static char        g_pipe_buf2[2048];
 static char        g_redir_buf[2048];
 
 #define ENV_MAX_VARS 16U
@@ -275,6 +276,7 @@ static void bg_ring3_job_task(void *arg) {
     job->exit_code = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(),
                                          (uint64_t)job->argc, argv_vaddr);
     sched_set_current_vmm(NULL);
+    fd_cleanup_pid(sched_current_pid());
     vmm_destroy_user_space(&uspace);
     sched_set_current_exit_code(job->exit_code);
     job->done = true;
@@ -1751,7 +1753,7 @@ static void cmd_net(const char *args) {
         kprint_u64(NET_HTTP_PORT);
         kputs(" ip=10.0.2.15 handled=");
         kprint_u64(net_http_handled_count());
-        kputs(" routes=/ui,/status,/ask,/recall,/xform,POST:/remember,/train\n");
+        kputs(" routes=/ui,/status,/ps,/ls,/ask,/recall,/xform,POST:/remember,/train\n");
     } else {
         kputs("[error] usage: net <info|ping|rpc|http>\n");
     }
@@ -2512,7 +2514,7 @@ static void execute_line(const char *line) {
         }
     }
 
-    /* Find single pipe (|) */
+    /* Multi-stage Unix pipeline (cmd1 | cmd2 | cmd3 | cmd4) */
     for (i = 0U; work[i] != '\0'; i++) {
         if (work[i] == '|') {
             pipe_pos = work + i;
@@ -2521,45 +2523,79 @@ static void execute_line(const char *line) {
     }
 
     if (pipe_pos) {
-        char lhs[SHELL_LINE_MAX];
-        char rhs[SHELL_LINE_MAX];
-        size_t pipe_len = 0U;
-        size_t lhs_len = (size_t)(pipe_pos - work);
-        if (lhs_len >= sizeof(lhs)) {
-            lhs_len = sizeof(lhs) - 1U;
+        char stages[4][SHELL_LINE_MAX];
+        size_t nstages = 0U;
+        const char *seg_start = work;
+        size_t s;
+        char *cur_in = NULL;
+        size_t cur_in_len = 0U;
+
+        while (*seg_start != '\0' && nstages < 4U) {
+            const char *bar = seg_start;
+            size_t slen;
+            while (*bar != '\0' && *bar != '|') {
+                bar++;
+            }
+            slen = (size_t)(bar - seg_start);
+            if (slen >= SHELL_LINE_MAX) {
+                slen = SHELL_LINE_MAX - 1U;
+            }
+            kmemcpy(stages[nstages], seg_start, slen);
+            stages[nstages][slen] = '\0';
+            kstrncpy(stages[nstages], skip_spaces(stages[nstages]), SHELL_LINE_MAX);
+            trim_trailing_spaces(stages[nstages]);
+            if (stages[nstages][0] == '\0') {
+                kputs("[error] invalid pipe syntax\n");
+                return;
+            }
+            nstages++;
+            if (*bar == '|') {
+                seg_start = bar + 1U;
+                if (*skip_spaces(seg_start) == '\0') {
+                    kputs("[error] invalid pipe syntax\n");
+                    return;
+                }
+            } else {
+                break;
+            }
         }
-        kmemcpy(lhs, work, lhs_len);
-        lhs[lhs_len] = '\0';
-        trim_trailing_spaces(lhs);
-        kstrncpy(rhs, skip_spaces(pipe_pos + 1U), sizeof(rhs));
-        trim_trailing_spaces(rhs);
 
-        if (lhs[0] == '\0' || rhs[0] == '\0') {
-            kputs("[error] invalid pipe syntax\n");
-            return;
-        }
+        for (s = 0U; s < nstages; s++) {
+            bool is_last = (s + 1U == nstages);
+            char *out_buf = ((s & 1U) == 0U) ? g_pipe_buf : g_pipe_buf2;
+            size_t out_len = 0U;
 
-        console_capture_begin(g_pipe_buf, sizeof(g_pipe_buf), &pipe_len);
-        execute_single_cmd(lhs);
-        console_capture_end();
+            if (s > 0U) {
+                g_stdin_buf = cur_in;
+                g_stdin_len = cur_in_len;
+                g_stdin_active = true;
+            } else {
+                g_stdin_active = false;
+                g_stdin_buf = NULL;
+                g_stdin_len = 0U;
+            }
 
-        g_stdin_buf = g_pipe_buf;
-        g_stdin_len = pipe_len;
-        g_stdin_active = true;
-        if (has_redir) {
-            size_t rlen = 0U;
-            console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
-            execute_single_cmd(rhs);
-            console_capture_end();
-            g_stdin_active = false;
-            g_stdin_buf = NULL;
-            g_stdin_len = 0U;
-            write_redirect_output(redir_target, redir_append, g_redir_buf, rlen);
-        } else {
-            execute_single_cmd(rhs);
-            g_stdin_active = false;
-            g_stdin_buf = NULL;
-            g_stdin_len = 0U;
+            if (!is_last) {
+                console_capture_begin(out_buf, sizeof(g_pipe_buf), &out_len);
+                execute_single_cmd(stages[s]);
+                console_capture_end();
+                cur_in = out_buf;
+                cur_in_len = out_len;
+            } else if (has_redir) {
+                size_t rlen = 0U;
+                console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
+                execute_single_cmd(stages[s]);
+                console_capture_end();
+                g_stdin_active = false;
+                g_stdin_buf = NULL;
+                g_stdin_len = 0U;
+                write_redirect_output(redir_target, redir_append, g_redir_buf, rlen);
+            } else {
+                execute_single_cmd(stages[s]);
+                g_stdin_active = false;
+                g_stdin_buf = NULL;
+                g_stdin_len = 0U;
+            }
         }
         return;
     }
@@ -2589,7 +2625,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "spawndemo", "worker", "ugrep",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "spawndemo", "worker", "ugrep", "uwc",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

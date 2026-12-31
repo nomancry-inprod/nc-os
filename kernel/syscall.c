@@ -78,6 +78,7 @@ static void proc_ring3_trampoline(void *arg) {
     rc = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(),
                              (uint64_t)ctx->argc, argv_vaddr);
     sched_set_current_vmm(NULL);
+    fd_cleanup_pid(sched_current_pid());
     vmm_destroy_user_space(&uspace);
     sched_set_current_exit_code(rc);
     ctx->in_use = false;

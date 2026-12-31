@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.19.0"
+#define NCOS_VERSION "0.20.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -446,8 +446,10 @@ int64_t fd_close(int fd);
 int64_t fd_dup2(int oldfd, int newfd);
 void    fd_set_stdin_buf(const char *data, size_t len);
 void    fd_clear_stdin(void);
+void    fd_cleanup_pid(uint32_t pid);
 #ifdef NCOS_HOST_TEST
 const char *fd_host_stdout_buf(void);
+void        fd_set_test_pid(uint32_t pid);
 #endif
 
 #ifndef NCOS_HOST_TEST

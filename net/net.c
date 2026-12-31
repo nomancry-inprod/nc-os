@@ -842,6 +842,7 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
         pos = append_u64(body, sizeof(body), pos, (uint64_t)ai_mem_count());
         pos = append_str(body, sizeof(body), pos,
             "</span></li></ul><p>API: <a href=/status>/status</a> | "
+            "<a href=/ps>/ps</a> | <a href=/ls>/ls</a> | "
             "<a href=/ask?q=check+memory>/ask</a> | <a href=/xform?q=bare+metal+ai>/xform</a> | "
             "POST /remember, POST /train</p></body></html>\n");
         return build_http_response(resp, resp_cap, "200 OK", "text/html; charset=utf-8", body);
@@ -870,6 +871,57 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
         pos = append_str(body, sizeof(body), pos, ",\"rag_facts\":");
         pos = append_u64(body, sizeof(body), pos, (uint64_t)ai_mem_count());
         pos = append_str(body, sizeof(body), pos, "}\n");
+        return build_http_json(resp, resp_cap, "200 OK", body);
+    }
+
+    if (kstrcmp(path, "/ps") == 0) {
+        pos = append_str(body, sizeof(body), pos, "{\"tasks\":[");
+#ifndef NCOS_HOST_TEST
+        {
+            task_info_t tasks[SCHED_MAX_TASKS];
+            size_t n = sched_list(tasks, SCHED_MAX_TASKS);
+            size_t t;
+            for (t = 0U; t < n; t++) {
+                const char *st_s = "ZOMBIE";
+                if (tasks[t].state == TASK_RUNNING) st_s = "RUN";
+                else if (tasks[t].state == TASK_READY) st_s = "READY";
+                else if (tasks[t].state == TASK_SLEEPING) st_s = "SLEEP";
+                if (t > 0U) pos = append_str(body, sizeof(body), pos, ",");
+                pos = append_str(body, sizeof(body), pos, "{\"pid\":");
+                pos = append_u64(body, sizeof(body), pos, (uint64_t)tasks[t].pid);
+                pos = append_str(body, sizeof(body), pos, ",\"name\":\"");
+                pos = append_json_safe(body, sizeof(body), pos, tasks[t].name);
+                pos = append_str(body, sizeof(body), pos, "\",\"state\":\"");
+                pos = append_str(body, sizeof(body), pos, st_s);
+                pos = append_str(body, sizeof(body), pos, "\"}");
+            }
+        }
+#else
+        pos = append_str(body, sizeof(body), pos, "{\"pid\":0,\"name\":\"kernel_shell\",\"state\":\"RUN\"}");
+#endif
+        pos = append_str(body, sizeof(body), pos, "]}\n");
+        return build_http_json(resp, resp_cap, "200 OK", body);
+    }
+
+    if (kstrcmp(path, "/ls") == 0) {
+        ramfs_stat_t items[RAMFS_MAX_FILES];
+        size_t n = ramfs_list(items, RAMFS_MAX_FILES);
+        size_t f_i;
+        size_t emitted = 0U;
+        pos = append_str(body, sizeof(body), pos, "{\"files\":[");
+        for (f_i = 0U; f_i < n; f_i++) {
+            if (items[f_i].is_dir) {
+                continue;
+            }
+            if (emitted > 0U) {
+                pos = append_str(body, sizeof(body), pos, ",");
+            }
+            pos = append_str(body, sizeof(body), pos, "\"");
+            pos = append_json_safe(body, sizeof(body), pos, items[f_i].path);
+            pos = append_str(body, sizeof(body), pos, "\"");
+            emitted++;
+        }
+        pos = append_str(body, sizeof(body), pos, "]}\n");
         return build_http_json(resp, resp_cap, "200 OK", body);
     }
 

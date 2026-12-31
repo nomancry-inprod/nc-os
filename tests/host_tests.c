@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.19.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.20.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.19.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.20.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.19.0") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.20.0") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -683,6 +683,8 @@ static void test_wx_and_posix_fd(void) {
             assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
             assert(ramfs_read("/bin/ugrep.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
             assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+            assert(ramfs_read("/bin/uwc.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
+            assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
         }
 
         /* 9. Ring-3 stdin (fd=0) buffer & fd_dup2 positive + negative tests */
@@ -711,6 +713,48 @@ static void test_wx_and_posix_fd(void) {
             assert(fd_close(0) == 0 && fd_close(1) == 0);
             assert(fd_close(pfds[0]) == 0 && fd_close(pfds[1]) == 0);
             assert(fd_pipe_active_count() == 0U);
+
+            /* 10. Per-process FD table isolation across PIDs + HTTP /ps & /ls */
+            {
+                int64_t f1, f2;
+                char pbuf1[32], pbuf2[32];
+                char hresp2[1280];
+                size_t hl2;
+
+                ramfs_init();
+                fd_set_test_pid(10U);
+                fd_reset_table();
+                f1 = fd_open("/tmp/p10.txt", FD_O_WRONLY | FD_O_CREAT | FD_O_TRUNC);
+                assert(f1 == 3 && fd_write((int)f1, "PID10_OK", 8U) == 8);
+
+                fd_set_test_pid(20U);
+                fd_reset_table();
+                assert(fd_open_count() == 0U);
+                f2 = fd_open("/tmp/p20.txt", FD_O_WRONLY | FD_O_CREAT | FD_O_TRUNC);
+                assert(f2 == 3 && fd_write((int)f2, "PID20_OK", 8U) == 8);
+                fd_cleanup_pid(20U);
+                assert(fd_open_count() == 0U);
+
+                /* PID 10's fd=3 must still be open & intact after PID 20 cleanup! */
+                fd_set_test_pid(10U);
+                assert(fd_open_count() == 1U);
+                assert(fd_close((int)f1) == 0 && fd_open_count() == 0U);
+                f1 = fd_open("/tmp/p10.txt", FD_O_RDONLY);
+                kmemset(pbuf1, 0, sizeof(pbuf1));
+                assert(fd_read((int)f1, pbuf1, sizeof(pbuf1) - 1U) == 8 && kstrcmp(pbuf1, "PID10_OK") == 0);
+                fd_cleanup_pid(10U);
+
+                fd_set_test_pid(0U);
+                f2 = fd_open("/tmp/p20.txt", FD_O_RDONLY);
+                kmemset(pbuf2, 0, sizeof(pbuf2));
+                assert(fd_read((int)f2, pbuf2, sizeof(pbuf2) - 1U) == 8 && kstrcmp(pbuf2, "PID20_OK") == 0);
+                fd_reset_table();
+
+                hl2 = net_http_handle_request("GET /ps HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
+                assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "kernel_shell") != NULL);
+                hl2 = net_http_handle_request("GET /ls HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
+                assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "/bin/uwc.elf") != NULL);
+            }
         }
     }
 }
