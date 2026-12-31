@@ -11,6 +11,7 @@
 #define PTE_DIR_U         (VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER)
 #define VMM_SHM_MAX_SLOTS 8U
 #define VMM_SHM_PT_IDX    32U
+#define VMM_MMAP_PT_BASE  48U
 
 typedef struct {
     bool     used;
@@ -283,12 +284,107 @@ size_t vmm_shm_active_count(void) {
     return count;
 }
 
+uint64_t vmm_mmap(vmm_space_t *sp, size_t len) {
+    size_t npages;
+    size_t start;
+    size_t i;
+    void *alloced[VMM_USER_MMAP_PAGES];
+
+    if (!sp || !sp->pt || len == 0U || len > (size_t)VMM_USER_MMAP_PAGES * 4096U) {
+        return 0U;
+    }
+    npages = (len + 4095U) / 4096U;
+    for (start = 0U; start + npages <= VMM_USER_MMAP_PAGES; start++) {
+        bool fits = true;
+        for (i = 0U; i < npages; i++) {
+            if ((sp->mmap_bitmap & (uint8_t)(1U << (start + i))) != 0U) {
+                fits = false;
+                break;
+            }
+        }
+        if (fits) {
+            for (i = 0U; i < npages; i++) {
+                alloced[i] = pmm_alloc_page();
+                if (!alloced[i]) {
+                    size_t j;
+                    for (j = 0U; j < i; j++) {
+                        (void)pmm_free_page(alloced[j]);
+                    }
+                    return 0U;
+                }
+            }
+            for (i = 0U; i < npages; i++) {
+                uint64_t vaddr = VMM_USER_MMAP_BASE + (uint64_t)(start + i) * 4096ULL;
+                uint64_t paddr = (uint64_t)(uintptr_t)alloced[i];
+                kmemset(alloced[i], 0, 4096U);
+                sp->pt[VMM_MMAP_PT_BASE + start + i] =
+                    (paddr & PTE_ADDR_MSK) | VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER | VMM_PTE_NX;
+                sp->mmap_bitmap |= (uint8_t)(1U << (start + i));
+#ifndef NCOS_HOST_TEST
+                vmm_invlpg(vaddr);
+#else
+                (void)vaddr;
+#endif
+            }
+            return VMM_USER_MMAP_BASE + (uint64_t)start * 4096ULL;
+        }
+    }
+    return 0U;
+}
+
+bool vmm_munmap(vmm_space_t *sp, uint64_t addr, size_t len) {
+    size_t start;
+    size_t npages;
+    size_t i;
+
+    if (!sp || !sp->pt || len == 0U || (addr & 0xFFFULL) != 0U || addr < VMM_USER_MMAP_BASE) {
+        return false;
+    }
+    start = (size_t)((addr - VMM_USER_MMAP_BASE) >> 12);
+    npages = (len + 4095U) / 4096U;
+    if (start >= VMM_USER_MMAP_PAGES || npages == 0U || start + npages > VMM_USER_MMAP_PAGES) {
+        return false;
+    }
+    for (i = 0U; i < npages; i++) {
+        if ((sp->mmap_bitmap & (uint8_t)(1U << (start + i))) == 0U) {
+            return false;
+        }
+    }
+    for (i = 0U; i < npages; i++) {
+        uint64_t pte = sp->pt[VMM_MMAP_PT_BASE + start + i];
+        uint64_t vaddr = VMM_USER_MMAP_BASE + (uint64_t)(start + i) * 4096ULL;
+        if ((pte & VMM_PTE_PRESENT) != 0U) {
+            (void)pmm_free_page((void *)(uintptr_t)(pte & PTE_ADDR_MSK));
+        }
+        sp->pt[VMM_MMAP_PT_BASE + start + i] = 0U;
+        sp->mmap_bitmap &= (uint8_t)~(1U << (start + i));
+#ifndef NCOS_HOST_TEST
+        vmm_invlpg(vaddr);
+#else
+        (void)vaddr;
+#endif
+    }
+    return true;
+}
+
 void vmm_destroy_user_space(vmm_space_t *sp) {
     size_t i;
     if (!sp) {
         return;
     }
     vmm_shm_unmap(sp);
+    if (sp->pt && sp->mmap_bitmap != 0U) {
+        for (i = 0U; i < VMM_USER_MMAP_PAGES; i++) {
+            if ((sp->mmap_bitmap & (uint8_t)(1U << i)) != 0U) {
+                uint64_t pte = sp->pt[VMM_MMAP_PT_BASE + i];
+                if ((pte & VMM_PTE_PRESENT) != 0U) {
+                    (void)pmm_free_page((void *)(uintptr_t)(pte & PTE_ADDR_MSK));
+                }
+                sp->pt[VMM_MMAP_PT_BASE + i] = 0U;
+            }
+        }
+        sp->mmap_bitmap = 0U;
+    }
     /* Free any lazily demand-paged heap frames */
     if (sp->pt) {
         size_t max_pt = (size_t)((sp->brk_limit - VMM_USER_VADDR) >> 12);
@@ -382,6 +478,26 @@ bool vmm_is_user_range_space(const vmm_space_t *sp, uint64_t addr, size_t len, b
             return true;
         }
         return (uint64_t)len <= (VMM_USER_SHM_VADDR + 4096ULL - addr);
+    }
+    if (sp && sp->mmap_bitmap != 0U &&
+        addr >= VMM_USER_MMAP_BASE &&
+        addr < VMM_USER_MMAP_BASE + (uint64_t)VMM_USER_MMAP_PAGES * 4096ULL) {
+        uint64_t end = (len == 0U) ? (addr + 1ULL) : (addr + (uint64_t)len);
+        uint64_t max_end = VMM_USER_MMAP_BASE + (uint64_t)VMM_USER_MMAP_PAGES * 4096ULL;
+        size_t p_start;
+        size_t p_end;
+        size_t pi;
+        if (end < addr || end > max_end) {
+            return false;
+        }
+        p_start = (size_t)((addr - VMM_USER_MMAP_BASE) >> 12);
+        p_end   = (size_t)(((end - 1ULL) - VMM_USER_MMAP_BASE) >> 12);
+        for (pi = p_start; pi <= p_end; pi++) {
+            if ((sp->mmap_bitmap & (uint8_t)(1U << pi)) == 0U) {
+                return false;
+            }
+        }
+        return true;
     }
     uint64_t lo = write_access ? (VMM_USER_VADDR + 4096ULL) : VMM_USER_VADDR;
     uint64_t hi = (sp && sp->brk_curr >= VMM_USER_VADDR + VMM_USER_WINDOW_SIZE)

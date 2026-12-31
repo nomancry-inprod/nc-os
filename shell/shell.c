@@ -2209,6 +2209,16 @@ static void execute_single_cmd(const char *line) {
         cmd_wait(p);
     } else if (kstrcmp(cmd, "test") == 0) {
         cmd_test(p);
+    } else if (kstrcmp(cmd, "sleep") == 0) {
+        uint64_t ms = 0U;
+        if (!kparse_u64(p, &ms)) {
+            kputs("[error] usage: sleep <ms>\n");
+            g_last_exit_code = 1;
+        } else {
+            if (ms > 5000U) ms = 5000U;
+            sched_sleep_ms(ms);
+            g_last_exit_code = 0;
+        }
     } else if (kstrcmp(cmd, "echo") == 0) {
         kputs(p);
         kputs("\n");
@@ -2672,6 +2682,18 @@ typedef enum {
     CHAIN_OP_OR
 } chain_op_t;
 
+static const char *find_sub_str(const char *hay, const char *needle) {
+    size_t nlen = kstrlen(needle);
+    if (nlen == 0U) return hay;
+    while (*hay != '\0') {
+        if (kstrncmp(hay, needle, nlen) == 0) {
+            return hay;
+        }
+        hay++;
+    }
+    return NULL;
+}
+
 static void execute_line(const char *line) {
     const char *p = skip_spaces(line);
     char segs[8][SHELL_LINE_MAX];
@@ -2687,6 +2709,81 @@ static void execute_line(const char *line) {
     if (p[0] == '?') {
         execute_single_cmd(p);
         return;
+    }
+
+    /* Shell control flow: if <cond>; then <body1> [; else <body2>]; fi */
+    if (kstrncmp(p, "if ", 3U) == 0) {
+        const char *then_pos = find_sub_str(p + 3U, "; then ");
+        const char *fi_pos   = then_pos ? find_sub_str(then_pos + 7U, "; fi") : NULL;
+        if (then_pos && fi_pos) {
+            char cond[SHELL_LINE_MAX];
+            char then_body[SHELL_LINE_MAX];
+            char else_body[SHELL_LINE_MAX];
+            const char *else_pos = find_sub_str(then_pos + 7U, "; else ");
+            size_t clen = (size_t)(then_pos - (p + 3U));
+            if (clen >= sizeof(cond)) clen = sizeof(cond) - 1U;
+            kmemcpy(cond, p + 3U, clen);
+            cond[clen] = '\0';
+            else_body[0] = '\0';
+            if (else_pos && else_pos < fi_pos) {
+                size_t tlen = (size_t)(else_pos - (then_pos + 7U));
+                size_t elen = (size_t)(fi_pos - (else_pos + 7U));
+                if (tlen >= sizeof(then_body)) tlen = sizeof(then_body) - 1U;
+                if (elen >= sizeof(else_body)) elen = sizeof(else_body) - 1U;
+                kmemcpy(then_body, then_pos + 7U, tlen);
+                then_body[tlen] = '\0';
+                kmemcpy(else_body, else_pos + 7U, elen);
+                else_body[elen] = '\0';
+            } else {
+                size_t tlen = (size_t)(fi_pos - (then_pos + 7U));
+                if (tlen >= sizeof(then_body)) tlen = sizeof(then_body) - 1U;
+                kmemcpy(then_body, then_pos + 7U, tlen);
+                then_body[tlen] = '\0';
+            }
+            execute_line(cond);
+            if (g_last_exit_code == 0) {
+                execute_line(then_body);
+            } else if (else_body[0] != '\0') {
+                execute_line(else_body);
+            }
+            return;
+        }
+    }
+
+    /* Shell control flow: for <var> in <items...>; do <body>; done */
+    if (kstrncmp(p, "for ", 4U) == 0) {
+        char var_name[ENV_KEY_MAX];
+        size_t vlen = next_token(p + 4U, var_name, sizeof(var_name));
+        const char *after_var = skip_spaces(p + 4U + vlen);
+        if (var_name[0] != '\0' && kstrncmp(after_var, "in ", 3U) == 0) {
+            const char *do_pos   = find_sub_str(after_var + 3U, "; do ");
+            const char *done_pos = do_pos ? find_sub_str(do_pos + 5U, "; done") : NULL;
+            if (do_pos && done_pos) {
+                char raw_items[SHELL_LINE_MAX];
+                char exp_items[SHELL_LINE_MAX];
+                char body[SHELL_LINE_MAX];
+                const char *it;
+                size_t ilen = (size_t)(do_pos - (after_var + 3U));
+                size_t blen = (size_t)(done_pos - (do_pos + 5U));
+                if (ilen >= sizeof(raw_items)) ilen = sizeof(raw_items) - 1U;
+                if (blen >= sizeof(body)) blen = sizeof(body) - 1U;
+                kmemcpy(raw_items, after_var + 3U, ilen);
+                raw_items[ilen] = '\0';
+                kmemcpy(body, do_pos + 5U, blen);
+                body[blen] = '\0';
+                expand_env_vars(raw_items, exp_items, sizeof(exp_items));
+                it = skip_spaces(exp_items);
+                while (*it != '\0') {
+                    char tok[ENV_VAL_MAX];
+                    size_t tl = next_token(it, tok, sizeof(tok));
+                    if (tl == 0U) break;
+                    (void)env_set(var_name, tok);
+                    execute_line(body);
+                    it = skip_spaces(it + tl);
+                }
+                return;
+            }
+        }
     }
 
     ops[0] = CHAIN_OP_NONE;
@@ -2754,7 +2851,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "sleep", "if", "for",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

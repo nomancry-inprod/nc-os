@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.23.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.24.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.23.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.24.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.23.0") != NULL && strstr(hresp, "fetch('/exec'") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.24.0") != NULL && strstr(hresp, "fetch('/exec'") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -807,6 +807,39 @@ static void test_wx_and_posix_fd(void) {
                     assert(hl2 > 0U && strstr(hresp2, "403 Forbidden") != NULL);
                     hl2 = net_http_handle_request("POST /exec HTTP/1.0\r\nContent-Length: 0\r\n\r\n", hresp2, sizeof(hresp2));
                     assert(hl2 > 0U && strstr(hresp2, "400 Bad Request") != NULL);
+
+                    /* 12. Anonymous Ring-3 vmm_mmap / vmm_munmap (positive + negative + 0 PMM leaks) */
+                    {
+                        pmm_stats_t m0, m1;
+                        void *mp[VMM_MAX_BASE_PAGES];
+                        vmm_space_t msp2;
+                        uint64_t ma0, ma1, phys_m = 0U;
+                        size_t mi;
+
+                        pmm_get_stats(&m0);
+                        for (mi = 0U; mi < VMM_MAX_BASE_PAGES; mi++) {
+                            mp[mi] = pmm_alloc_page();
+                            assert(mp[mi] != NULL);
+                        }
+                        assert(vmm_create_user_space_pages(mp, VMM_MAX_BASE_PAGES, true, &msp2));
+                        assert(vmm_mmap(&msp2, 0U) == 0U);
+                        assert(vmm_mmap(&msp2, 32768U) == 0U);
+                        ma0 = vmm_mmap(&msp2, 8192U);
+                        assert(ma0 == VMM_USER_MMAP_BASE);
+                        assert(vmm_translate(&msp2, ma0, &phys_m) && phys_m != 0U);
+                        assert(vmm_translate(&msp2, ma0 + 4096ULL, &phys_m) && phys_m != 0U);
+                        assert(vmm_is_user_range_space(&msp2, ma0, 8192U, true));
+                        assert(!vmm_is_user_range_space(&msp2, ma0 + 8192ULL, 16U, true));
+                        ma1 = vmm_mmap(&msp2, 4096U);
+                        assert(ma1 == VMM_USER_MMAP_BASE + 8192ULL);
+                        assert(vmm_munmap(&msp2, ma0, 8192U));
+                        assert(!vmm_munmap(&msp2, ma0, 8192U));
+                        assert(!vmm_is_user_range_space(&msp2, ma0, 16U, true));
+                        /* Leave ma1 mapped to verify vmm_destroy_user_space auto-reclaims with 0 PMM leaks */
+                        vmm_destroy_user_space(&msp2);
+                        pmm_get_stats(&m1);
+                        assert(m1.used_pages == m0.used_pages);
+                    }
                 }
             }
         }

@@ -35,6 +35,8 @@
 #define SYS_GETCWD       29U
 #define SYS_MKDIR        30U
 #define SYS_UNLINK       31U
+#define SYS_MMAP         32U
+#define SYS_MUNMAP       33U
 
 #define SIG_INT          2U
 #define SIG_KILL         9U
@@ -131,6 +133,12 @@ static inline int64_t  sys_mkdir(const char *path) {
 }
 static inline int64_t  sys_unlink(const char *path) {
     return (int64_t)ncos_syscall1(SYS_UNLINK, (uint64_t)(uintptr_t)path);
+}
+static inline uint64_t sys_mmap(size_t len) {
+    return ncos_syscall1(SYS_MMAP, (uint64_t)len);
+}
+static inline int64_t  sys_munmap(uint64_t addr, size_t len) {
+    return (int64_t)ncos_syscall2(SYS_MUNMAP, addr, (uint64_t)len);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);

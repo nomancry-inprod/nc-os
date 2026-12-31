@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.23.0"
+#define NCOS_VERSION "0.24.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -148,6 +148,8 @@ void  kheap_get_stats(kheap_stats_t *out);
 #define VMM_USER_WINDOW_SIZE  16384ULL
 #define VMM_USER_BRK_MAX_SIZE 65536ULL
 #define VMM_USER_SHM_VADDR    0x40020000ULL
+#define VMM_USER_MMAP_BASE    0x40030000ULL
+#define VMM_USER_MMAP_PAGES   4U
 #define VMM_MAX_BASE_PAGES    4U
 #define VMM_PTE_PRESENT       0x001ULL
 #define VMM_PTE_WRITABLE      0x002ULL
@@ -170,6 +172,7 @@ typedef struct {
     void     *base_pages[VMM_MAX_BASE_PAGES];
     bool      shm_mapped;
     uint32_t  shm_key;
+    uint8_t   mmap_bitmap;
 } vmm_space_t;
 
 bool     vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out);
@@ -179,6 +182,8 @@ bool     vmm_handle_demand_pf(vmm_space_t *sp, uint64_t fault_vaddr, uint64_t er
 uint64_t vmm_shm_map(vmm_space_t *sp, uint32_t key);
 void     vmm_shm_unmap(vmm_space_t *sp);
 size_t   vmm_shm_active_count(void);
+uint64_t vmm_mmap(vmm_space_t *sp, size_t len);
+bool     vmm_munmap(vmm_space_t *sp, uint64_t addr, size_t len);
 void     vmm_destroy_user_space(vmm_space_t *sp);
 bool     vmm_translate(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_phys);
 bool     vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags);
@@ -447,6 +452,8 @@ bool   ai_mem_load_disk(void);
 #define SYS_GETCWD       29U
 #define SYS_MKDIR        30U
 #define SYS_UNLINK       31U
+#define SYS_MMAP         32U
+#define SYS_MUNMAP       33U
 
 #define SIG_INT          2U
 #define SIG_KILL         9U

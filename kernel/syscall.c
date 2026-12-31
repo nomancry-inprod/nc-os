@@ -428,6 +428,10 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             }
             return ramfs_delete(kpath) ? 0U : (uint64_t)(int64_t)-1;
         }
+        case SYS_MMAP:
+            return vmm_mmap(cur_vmm, (size_t)arg0);
+        case SYS_MUNMAP:
+            return vmm_munmap(cur_vmm, arg0, (size_t)arg1) ? 0U : (uint64_t)(int64_t)-1;
         default:
             return UINT64_MAX;
     }

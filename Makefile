@@ -88,8 +88,8 @@ $(USER_DIR)/%.o: userland/%.c userland/ncos_user.h
 $(USER_DIR)/%.elf: $(USER_DIR)/crt0.o $(USER_DIR)/%.o userland/user.ld
 	$(LD) $(USER_LDFLAGS) -o $@ $(USER_DIR)/crt0.o $(USER_DIR)/$*.o
 
-$(USER_BINS_H): $(USER_DIR)/sysinfo.elf $(USER_DIR)/heapdemo.elf $(USER_DIR)/aiclient.elf $(USER_DIR)/worker.elf $(USER_DIR)/spawndemo.elf $(USER_DIR)/ugrep.elf $(USER_DIR)/uwc.elf $(USER_DIR)/uls.elf $(USER_DIR)/ucat.elf $(USER_DIR)/shmdemo.elf $(USER_DIR)/usig.elf $(USER_DIR)/ufsmgr.elf tools/gen_user_bins.py
-	python3 tools/gen_user_bins.py $@ sysinfo=$(USER_DIR)/sysinfo.elf heapdemo=$(USER_DIR)/heapdemo.elf aiclient=$(USER_DIR)/aiclient.elf worker=$(USER_DIR)/worker.elf spawndemo=$(USER_DIR)/spawndemo.elf ugrep=$(USER_DIR)/ugrep.elf uwc=$(USER_DIR)/uwc.elf uls=$(USER_DIR)/uls.elf ucat=$(USER_DIR)/ucat.elf shmdemo=$(USER_DIR)/shmdemo.elf usig=$(USER_DIR)/usig.elf ufsmgr=$(USER_DIR)/ufsmgr.elf
+$(USER_BINS_H): $(USER_DIR)/sysinfo.elf $(USER_DIR)/heapdemo.elf $(USER_DIR)/aiclient.elf $(USER_DIR)/worker.elf $(USER_DIR)/spawndemo.elf $(USER_DIR)/ugrep.elf $(USER_DIR)/uwc.elf $(USER_DIR)/uls.elf $(USER_DIR)/ucat.elf $(USER_DIR)/shmdemo.elf $(USER_DIR)/usig.elf $(USER_DIR)/ufsmgr.elf $(USER_DIR)/ummap.elf tools/gen_user_bins.py
+	python3 tools/gen_user_bins.py $@ sysinfo=$(USER_DIR)/sysinfo.elf heapdemo=$(USER_DIR)/heapdemo.elf aiclient=$(USER_DIR)/aiclient.elf worker=$(USER_DIR)/worker.elf spawndemo=$(USER_DIR)/spawndemo.elf ugrep=$(USER_DIR)/ugrep.elf uwc=$(USER_DIR)/uwc.elf uls=$(USER_DIR)/uls.elf ucat=$(USER_DIR)/ucat.elf shmdemo=$(USER_DIR)/shmdemo.elf usig=$(USER_DIR)/usig.elf ufsmgr=$(USER_DIR)/ufsmgr.elf ummap=$(USER_DIR)/ummap.elf
 
 $(BUILD)/fs/ramfs.o: $(USER_BINS_H)
 
