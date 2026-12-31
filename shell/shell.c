@@ -109,7 +109,12 @@ static size_t next_token(const char *s, char *out, size_t out_cap) {
     return i;
 }
 
-static char g_cwd[RAMFS_MAX_PATH] = "/";
+static char        g_cwd[RAMFS_MAX_PATH] = "/";
+static const char *g_stdin_buf = NULL;
+static size_t      g_stdin_len = 0U;
+static bool        g_stdin_active = false;
+static char        g_pipe_buf[2048];
+static char        g_redir_buf[2048];
 
 static void normalize_ramfs_path(const char *raw, char *out, size_t cap) {
     size_t len;
@@ -178,7 +183,8 @@ static void cmd_help(void) {
     kputs("  yield                      - Trigger context switch\n");
     kputs("  ipc <send|recv|stats>      - Kernel IPC mailbox bus\n");
     kputs("  pwd | cd | mkdir | ls [-a] - Hierarchical RamFS directory navigation\n");
-    kputs("  cat | write | rm | grep|wc - RamFS file I/O, search & line/word/byte count\n");
+    kputs("  cat|write|cp|mv|rm|echo    - RamFS file I/O, copy, move & echo\n");
+    kputs("  grep | wc | cmd1|cmd2 > f  - Search, word count, shell pipes & redirection (>, >>)\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
     kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
@@ -408,11 +414,142 @@ static void cmd_ls(const char *args) {
     }
 }
 
+static const char *path_basename(const char *path) {
+    size_t len = kstrlen(path);
+    size_t i = len;
+    while (i > 0U) {
+        i--;
+        if (path[i] == '/') {
+            return path + i + 1U;
+        }
+    }
+    return path;
+}
+
+static void cmd_cp(const char *args) {
+    char raw_src[RAMFS_MAX_PATH];
+    char raw_dst[RAMFS_MAX_PATH];
+    char src[RAMFS_MAX_PATH];
+    char dst[RAMFS_MAX_PATH];
+    char buf[RAMFS_MAX_CONTENT];
+    size_t slen = next_token(args, raw_src, sizeof(raw_src));
+    const char *rest = skip_spaces(args + slen);
+    size_t len = 0U;
+
+    next_token(rest, raw_dst, sizeof(raw_dst));
+    if (raw_src[0] == '\0' || raw_dst[0] == '\0') {
+        kputs("[error] usage: cp <src> <dst>\n");
+        return;
+    }
+    normalize_ramfs_path(raw_src, src, sizeof(src));
+    normalize_ramfs_path(raw_dst, dst, sizeof(dst));
+    if (!ramfs_read(src, buf, sizeof(buf), &len)) {
+        kputs("[error] cp: source not found: ");
+        kputs(raw_src);
+        kputs("\n");
+        return;
+    }
+    if (ramfs_is_dir(dst)) {
+        char joined[RAMFS_MAX_PATH];
+        const char *base = path_basename(src);
+        size_t dlen = kstrlen(dst);
+        kstrncpy(joined, dst, sizeof(joined));
+        if (dlen > 1U && dlen + 1U < sizeof(joined)) {
+            joined[dlen++] = '/';
+            joined[dlen] = '\0';
+        }
+        if (dlen < sizeof(joined)) {
+            kstrncpy(joined + dlen, base, sizeof(joined) - dlen);
+        }
+        kstrncpy(dst, joined, sizeof(dst));
+    }
+    if (!ramfs_write(dst, buf, len, false)) {
+        kputs("[error] cp: failed to write destination: ");
+        kputs(dst);
+        kputs("\n");
+        return;
+    }
+    kputs("[ramfs] copied ");
+    kputs(src);
+    kputs(" -> ");
+    kputs(dst);
+    kputs(" (");
+    kprint_u64((uint64_t)len);
+    kputs(" bytes)\n");
+}
+
+static void cmd_mv(const char *args) {
+    char raw_src[RAMFS_MAX_PATH];
+    char raw_dst[RAMFS_MAX_PATH];
+    char src[RAMFS_MAX_PATH];
+    char dst[RAMFS_MAX_PATH];
+    char buf[RAMFS_MAX_CONTENT];
+    ramfs_stat_t st;
+    size_t slen = next_token(args, raw_src, sizeof(raw_src));
+    const char *rest = skip_spaces(args + slen);
+    size_t len = 0U;
+
+    next_token(rest, raw_dst, sizeof(raw_dst));
+    if (raw_src[0] == '\0' || raw_dst[0] == '\0') {
+        kputs("[error] usage: mv <src> <dst>\n");
+        return;
+    }
+    normalize_ramfs_path(raw_src, src, sizeof(src));
+    normalize_ramfs_path(raw_dst, dst, sizeof(dst));
+    if (!ramfs_stat(src, &st) || st.is_dir) {
+        kputs("[error] mv: source file not found: ");
+        kputs(raw_src);
+        kputs("\n");
+        return;
+    }
+    if (st.readonly) {
+        kputs("[error] mv: source is readonly: ");
+        kputs(src);
+        kputs("\n");
+        return;
+    }
+    if (!ramfs_read(src, buf, sizeof(buf), &len)) {
+        kputs("[error] mv: read failed\n");
+        return;
+    }
+    if (ramfs_is_dir(dst)) {
+        char joined[RAMFS_MAX_PATH];
+        const char *base = path_basename(src);
+        size_t dlen = kstrlen(dst);
+        kstrncpy(joined, dst, sizeof(joined));
+        if (dlen > 1U && dlen + 1U < sizeof(joined)) {
+            joined[dlen++] = '/';
+            joined[dlen] = '\0';
+        }
+        if (dlen < sizeof(joined)) {
+            kstrncpy(joined + dlen, base, sizeof(joined) - dlen);
+        }
+        kstrncpy(dst, joined, sizeof(dst));
+    }
+    if (kstrcmp(src, dst) == 0) {
+        return;
+    }
+    if (!ramfs_write(dst, buf, len, false)) {
+        kputs("[error] mv: failed to write destination: ");
+        kputs(dst);
+        kputs("\n");
+        return;
+    }
+    (void)ramfs_delete(src);
+    kputs("[ramfs] moved ");
+    kputs(src);
+    kputs(" -> ");
+    kputs(dst);
+    kputs("\n");
+}
+
 static void cmd_grep(const char *args) {
     char pat[64];
     char raw[RAMFS_MAX_PATH];
     char path[RAMFS_MAX_PATH];
     char buf[RAMFS_MAX_CONTENT];
+    const char *src_data = NULL;
+    const char *label = "<stdin>";
     size_t plen = next_token(args, pat, sizeof(pat));
     const char *rest = skip_spaces(args + plen);
     size_t len = 0U;
@@ -421,44 +558,55 @@ static void cmd_grep(const char *args) {
     uint64_t hits = 0U;
 
     next_token(rest, raw, sizeof(raw));
-    if (pat[0] == '\0' || raw[0] == '\0') {
-        kputs("[error] usage: grep <pattern> <file>\n");
+    if (pat[0] == '\0') {
+        kputs("[error] usage: grep <pattern> [file]\n");
         return;
     }
-    normalize_ramfs_path(raw, path, sizeof(path));
-    if (!ramfs_read(path, buf, sizeof(buf), &len)) {
-        kputs("[error] grep: file not found: ");
-        kputs(raw);
-        kputs("\n");
-        return;
+    if (raw[0] == '\0') {
+        if (!g_stdin_active || !g_stdin_buf) {
+            kputs("[error] usage: grep <pattern> <file>\n");
+            return;
+        }
+        src_data = g_stdin_buf;
+        len = g_stdin_len;
+    } else {
+        normalize_ramfs_path(raw, path, sizeof(path));
+        if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+            kputs("[error] grep: file not found: ");
+            kputs(raw);
+            kputs("\n");
+            return;
+        }
+        src_data = buf;
+        label = path;
     }
     while (pos < len) {
         size_t start = pos;
-        while (pos < len && buf[pos] != '\n') {
+        while (pos < len && src_data[pos] != '\n') {
             pos++;
         }
         {
             size_t llen = pos - start;
-            if (str_contains_sub(buf + start, llen, pat)) {
+            if (str_contains_sub(src_data + start, llen, pat)) {
                 size_t j;
                 kputs("L");
                 kprint_u64(line_no);
                 kputs(": ");
                 for (j = 0U; j < llen; j++) {
-                    kputc(buf[start + j]);
+                    kputc(src_data[start + j]);
                 }
                 kputs("\n");
                 hits++;
             }
         }
-        if (pos < len && buf[pos] == '\n') {
+        if (pos < len && src_data[pos] == '\n') {
             pos++;
         }
         line_no++;
     }
     if (hits == 0U) {
         kputs("[grep] no matches in ");
-        kputs(path);
+        kputs(label);
         kputs("\n");
     }
 }
@@ -467,6 +615,8 @@ static void cmd_wc(const char *args) {
     char raw[RAMFS_MAX_PATH];
     char path[RAMFS_MAX_PATH];
     char buf[RAMFS_MAX_CONTENT];
+    const char *src_data = NULL;
+    const char *label = "<stdin>";
     size_t len = 0U;
     size_t i;
     uint64_t lines = 0U;
@@ -475,18 +625,25 @@ static void cmd_wc(const char *args) {
 
     next_token(args, raw, sizeof(raw));
     if (raw[0] == '\0') {
-        kputs("[error] usage: wc <file>\n");
-        return;
-    }
-    normalize_ramfs_path(raw, path, sizeof(path));
-    if (!ramfs_read(path, buf, sizeof(buf), &len)) {
-        kputs("[error] wc: file not found: ");
-        kputs(raw);
-        kputs("\n");
-        return;
+        if (!g_stdin_active || !g_stdin_buf) {
+            kputs("[error] usage: wc <file>\n");
+            return;
+        }
+        src_data = g_stdin_buf;
+        len = g_stdin_len;
+    } else {
+        normalize_ramfs_path(raw, path, sizeof(path));
+        if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+            kputs("[error] wc: file not found: ");
+            kputs(raw);
+            kputs("\n");
+            return;
+        }
+        src_data = buf;
+        label = path;
     }
     for (i = 0U; i < len; i++) {
-        char c = buf[i];
+        char c = src_data[i];
         if (c == '\n') {
             lines++;
         }
@@ -497,7 +654,7 @@ static void cmd_wc(const char *args) {
             words++;
         }
     }
-    if (len > 0U && buf[len - 1U] != '\n') {
+    if (len > 0U && src_data[len - 1U] != '\n') {
         lines++;
     }
     kputs("[wc] lines=");
@@ -507,7 +664,7 @@ static void cmd_wc(const char *args) {
     kputs(" bytes=");
     kprint_u64((uint64_t)len);
     kputs(" ");
-    kputs(path);
+    kputs(label);
     kputs("\n");
 }
 
@@ -1296,7 +1453,7 @@ static void cmd_ai_natural(const char *query) {
     cmd_ai_ask(query);
 }
 
-static void execute_line(const char *line) {
+static void execute_single_cmd(const char *line) {
     const char *p = skip_spaces(line);
     char cmd[32];
     size_t n;
@@ -1421,12 +1578,26 @@ static void execute_line(const char *line) {
         cmd_grep(p);
     } else if (kstrcmp(cmd, "wc") == 0) {
         cmd_wc(p);
+    } else if (kstrcmp(cmd, "echo") == 0) {
+        kputs(p);
+        kputs("\n");
+    } else if (kstrcmp(cmd, "cp") == 0) {
+        cmd_cp(p);
+    } else if (kstrcmp(cmd, "mv") == 0) {
+        cmd_mv(p);
     } else if (kstrcmp(cmd, "cat") == 0) {
         char raw[RAMFS_MAX_PATH];
         char path[RAMFS_MAX_PATH];
         char buf[RAMFS_MAX_CONTENT];
         size_t len = 0;
         next_token(p, raw, sizeof(raw));
+        if (raw[0] == '\0' && g_stdin_active && g_stdin_buf) {
+            kputs(g_stdin_buf);
+            if (g_stdin_len == 0U || g_stdin_buf[g_stdin_len - 1U] != '\n') {
+                kputs("\n");
+            }
+            return;
+        }
         normalize_ramfs_path(raw, path, sizeof(path));
         if (!ramfs_read(path, buf, sizeof(buf), &len)) {
             kputs("[error] file not found or invalid path: ");
@@ -1562,6 +1733,147 @@ static void execute_line(const char *line) {
     }
 }
 
+static void trim_trailing_spaces(char *buf) {
+    size_t len = kstrlen(buf);
+    while (len > 0U && (buf[len - 1U] == ' ' || buf[len - 1U] == '\t')) {
+        buf[--len] = '\0';
+    }
+}
+
+static void write_redirect_output(const char *raw_target, bool append, const char *data, size_t len) {
+    char path[RAMFS_MAX_PATH];
+    char merged[RAMFS_MAX_CONTENT];
+    size_t out_len = 0U;
+
+    normalize_ramfs_path(raw_target, path, sizeof(path));
+    if (path[0] == '\0') {
+        kputs("[error] redirect: missing destination file\n");
+        return;
+    }
+    if (append) {
+        size_t exist_len = 0U;
+        if (ramfs_read(path, merged, sizeof(merged), &exist_len)) {
+            out_len = exist_len;
+        }
+    }
+    if (len > 0U) {
+        size_t room = (out_len + 1U < sizeof(merged)) ? (sizeof(merged) - 1U - out_len) : 0U;
+        size_t copy = (len < room) ? len : room;
+        if (copy > 0U) {
+            kmemcpy(merged + out_len, data, copy);
+            out_len += copy;
+        }
+    }
+    merged[out_len] = '\0';
+    if (!ramfs_write(path, merged, out_len, false)) {
+        kputs("[error] redirect failed (readonly or invalid path): ");
+        kputs(path);
+        kputs("\n");
+    }
+}
+
+static void execute_line(const char *line) {
+    const char *p = skip_spaces(line);
+    char work[SHELL_LINE_MAX];
+    char redir_target[RAMFS_MAX_PATH];
+    bool has_redir = false;
+    bool redir_append = false;
+    char *pipe_pos = NULL;
+    size_t i;
+
+    if (*p == '\0') {
+        return;
+    }
+    if (p[0] == '?') {
+        execute_single_cmd(p);
+        return;
+    }
+
+    kstrncpy(work, p, sizeof(work));
+    redir_target[0] = '\0';
+
+    /* Find output redirection (> or >>) */
+    for (i = 0U; work[i] != '\0'; i++) {
+        if (work[i] == '>') {
+            const char *after;
+            has_redir = true;
+            if (work[i + 1U] == '>') {
+                redir_append = true;
+                after = skip_spaces(work + i + 2U);
+            } else {
+                after = skip_spaces(work + i + 1U);
+            }
+            next_token(after, redir_target, sizeof(redir_target));
+            work[i] = '\0';
+            trim_trailing_spaces(work);
+            break;
+        }
+    }
+
+    /* Find single pipe (|) */
+    for (i = 0U; work[i] != '\0'; i++) {
+        if (work[i] == '|') {
+            pipe_pos = work + i;
+            break;
+        }
+    }
+
+    if (pipe_pos) {
+        char lhs[SHELL_LINE_MAX];
+        char rhs[SHELL_LINE_MAX];
+        size_t pipe_len = 0U;
+        size_t lhs_len = (size_t)(pipe_pos - work);
+        if (lhs_len >= sizeof(lhs)) {
+            lhs_len = sizeof(lhs) - 1U;
+        }
+        kmemcpy(lhs, work, lhs_len);
+        lhs[lhs_len] = '\0';
+        trim_trailing_spaces(lhs);
+        kstrncpy(rhs, skip_spaces(pipe_pos + 1U), sizeof(rhs));
+        trim_trailing_spaces(rhs);
+
+        if (lhs[0] == '\0' || rhs[0] == '\0') {
+            kputs("[error] invalid pipe syntax\n");
+            return;
+        }
+
+        console_capture_begin(g_pipe_buf, sizeof(g_pipe_buf), &pipe_len);
+        execute_single_cmd(lhs);
+        console_capture_end();
+
+        g_stdin_buf = g_pipe_buf;
+        g_stdin_len = pipe_len;
+        g_stdin_active = true;
+        if (has_redir) {
+            size_t rlen = 0U;
+            console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
+            execute_single_cmd(rhs);
+            console_capture_end();
+            g_stdin_active = false;
+            g_stdin_buf = NULL;
+            g_stdin_len = 0U;
+            write_redirect_output(redir_target, redir_append, g_redir_buf, rlen);
+        } else {
+            execute_single_cmd(rhs);
+            g_stdin_active = false;
+            g_stdin_buf = NULL;
+            g_stdin_len = 0U;
+        }
+        return;
+    }
+
+    if (has_redir) {
+        size_t rlen = 0U;
+        console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
+        execute_single_cmd(work);
+        console_capture_end();
+        write_redirect_output(redir_target, redir_append, g_redir_buf, rlen);
+        return;
+    }
+
+    execute_single_cmd(work);
+}
+
 static void shell_replace_line(char *line, size_t *len, const char *replacement) {
     while (*len > 0U) {
         (*len)--;
@@ -1575,7 +1887,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "rm", "grep", "wc",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
@@ -1603,7 +1915,9 @@ void shell_run(void) {
 
     for (;;) {
         size_t hist_cursor = g_hist_count;
-        kputs("nc-os> ");
+        kputs("nc-os:");
+        kputs(g_cwd);
+        kputs("> ");
         len = 0U;
         for (;;) {
             char c = kgetc_blocking();

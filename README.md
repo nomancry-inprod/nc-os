@@ -2,7 +2,7 @@
 
 Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict ISO C99 + x86_64 GAS Assembly**, with zero external libraries (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode) and verified end-to-end on QEMU x86_64.
 
-## Architecture (`v0.13.0`)
+## Architecture (`v0.14.0`)
 
 - **Boot & CPU (`arch/x86_64/`)**: Multiboot1 bootstrap → 4-level paging → 64-bit Long Mode, 64-bit GDT (Ring-0 + Ring-3 segments) + 16-byte TSS, 64-bit IDT + remapped 8259A PIC, 100 Hz 8254 PIT timer, PS/2 Keyboard (IRQ1), CMOS RTC UTC clock, and `int 0x80` software-interrupt syscall gate (DPL=3).
 - **Memory (`mm/`)**:
@@ -28,7 +28,7 @@ Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict 
   - Persistent Q16.16 Associative Vector Memory / In-Kernel RAG (`ai remember` / `ai recall`, auto-persisted with CRC32 to sectors `32..36` and auto-loaded on boot).
   - Closed-loop EWMA reflex watchdog (`ai reflex`, `ai agent`, `ai agent audit`).
 - **AI-Native Interactive Shell (`shell/shell.c`)**:
-  - Automatic natural-language query router (`? <query>` or direct multi-word sentences), command history (`history`, `!!`, `!N`, Up/Down arrows), `TAB` command completion, and built-in `selftest`.
+  - Dynamic `cwd`-aware prompt (`nc-os:/path> `), Unix shell pipelines (`cmd1 | cmd2`) and output redirection (`>`, `>>`) via kernel console capture, `cp`/`mv`/`echo`/`grep`/`wc`, automatic natural-language query router (`? <query>` or direct multi-word sentences), command history (`history`, `!!`, `!N`, Up/Down arrows), `TAB` command completion, and built-in `selftest`.
 
 ## Disk Layout (VirtIO-Blk)
 

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.13.0"
+#define NCOS_VERSION "0.14.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -44,6 +44,8 @@ void kprint_i64(int64_t val);
 void kprint_hex(uint64_t val);
 void kprint_q16(int32_t qval);
 char kgetc_blocking(void);
+void console_capture_begin(char *buf, size_t cap, size_t *len_out);
+void console_capture_end(void);
 
 /* ---- CPU Interrupts, Timer, Keyboard, RTC ---- */
 typedef struct {

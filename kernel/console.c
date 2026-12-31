@@ -1,7 +1,37 @@
 #include "ncos.h"
 #include "io.h"
 
+static char   *g_cap_buf = NULL;
+static size_t  g_cap_cap = 0U;
+static size_t *g_cap_len = NULL;
+
+void console_capture_begin(char *buf, size_t cap, size_t *len_out) {
+    g_cap_buf = buf;
+    g_cap_cap = cap;
+    g_cap_len = len_out;
+    if (g_cap_len) {
+        *g_cap_len = 0U;
+    }
+    if (g_cap_buf && g_cap_cap > 0U) {
+        g_cap_buf[0] = '\0';
+    }
+}
+
+void console_capture_end(void) {
+    g_cap_buf = NULL;
+    g_cap_cap = 0U;
+    g_cap_len = NULL;
+}
+
 void kputc(char c) {
+    if (g_cap_buf && g_cap_cap > 1U && g_cap_len) {
+        if (*g_cap_len + 1U < g_cap_cap) {
+            g_cap_buf[*g_cap_len] = c;
+            (*g_cap_len)++;
+            g_cap_buf[*g_cap_len] = '\0';
+        }
+        return;
+    }
     serial_putc(c);
     vga_putc(c);
 }
