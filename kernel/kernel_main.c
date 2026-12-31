@@ -64,29 +64,6 @@ static void boot_log(const char *dot_color, const char *dot_glyph, const char *m
     kansi(ANSI_RESET);
 }
 
-static void boot_progress(unsigned completed, const char *phase) {
-    const unsigned stages = 5U;
-    unsigned i;
-    kansi("\r  ");
-    for (i = 0U; i < stages; ++i) {
-        if (i < completed) {
-            kansi("\x1b[38;5;44m\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81");
-        } else {
-            kansi("\x1b[38;5;238m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80");
-        }
-    }
-    kansi(" \x1b[1;38;5;51m");
-    kprint_u64(completed * 100U / stages);
-    kputs("%");
-    kansi("\x1b[0m \x1b[38;5;245m");
-    kputs(phase);
-    kansi(ANSI_RESET);
-}
-
-static void boot_clear_progress(void) {
-    kansi("\r\x1b[2K");
-}
-
 void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     serial_init();
     vga_init();
@@ -101,9 +78,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     kputs("\n");
     kansi(ANSI_RESET);
 
-    boot_progress(0U, "CPU & interrupts");
     gdt_tss_init();
-    boot_clear_progress();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] 64-bit GDT (Ring-0 + Ring-3) + TSS loaded\n");
 
     idt_init();
@@ -115,9 +90,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     kbd_init();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] PS/2 keyboard IRQ1 driver ready\n");
 
-    boot_progress(1U, "Memory & IPC");
     pmm_init();
-    boot_clear_progress();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] PMM 4 MiB (1024 x 4 KiB frames) ready\n");
 
     kheap_init();
@@ -126,9 +99,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     ipc_init();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] Kernel IPC mailbox bus ready\n");
 
-    boot_progress(2U, "Storage");
     ramfs_init();
-    boot_clear_progress();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] RamFS virtual filesystem mounted\n");
 
     if (virtio_blk_init()) {
@@ -148,10 +119,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
         boot_log("\x1b[38;5;214m", "\xe2\x97\x8b", "[init] VirtIO-Blk PCI disk not attached (RAM-only mode)\n");
     }
 
-    boot_progress(3U, "Network");
-    bool has_net = virtio_net_init();
-    boot_clear_progress();
-    if (has_net) {
+    if (virtio_net_init()) {
         boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] VirtIO-Net PCI NIC ready (IP=10.0.2.15 GW=10.0.2.2)\n");
     } else {
         boot_log("\x1b[38;5;214m", "\xe2\x97\x8b", "[init] VirtIO-Net PCI NIC not attached\n");
@@ -162,11 +130,9 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
         boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] Preemptive-tick x86_64 scheduler + ai_watchdog ready\n");
     }
 
-    boot_progress(4U, "Neural core");
     ai_init();
     ai_attn_init();
     ai_mem_init();
-    boot_clear_progress();
     boot_log("\x1b[38;5;51m", "\xe2\x97\x86", "[init] NC-MLP-Q16 + Q16 Self-Attention + EWMA reflex engine ready\n");
     if (virtio_blk_ready() && ai_mem_load_disk() && ai_mem_count() > 0U) {
         kansi("  \x1b[38;5;51m\xe2\x97\x86 \x1b[38;5;250m");
@@ -183,8 +149,6 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     cpu_sti();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] Hardware interrupts enabled (STI)\n");
     kputs("\n");
-    boot_progress(5U, "Kernel ready");
-    kputs("\n\n");
 
     kansi("  \x1b[38;5;244mType \x1b[38;5;51mhelp\x1b[38;5;244m for commands \xc2\xb7 \x1b[38;5;51mai ask <query>\x1b[38;5;244m for neural core \xc2\xb7 \x1b[38;5;51mhttp://localhost:8080/ui\x1b[0m\n\n");
 
