@@ -37,8 +37,19 @@ void vga_set_color(uint8_t fg, uint8_t bg);
 void vga_putc(char c);
 void vga_puts(const char *s);
 
+#define ANSI_RESET   "\x1b[0m"
+#define ANSI_BOLD    "\x1b[1m"
+#define ANSI_DIM     "\x1b[90m"
+#define ANSI_RED     "\x1b[31m"
+#define ANSI_GREEN   "\x1b[32m"
+#define ANSI_YELLOW  "\x1b[33m"
+#define ANSI_BLUE    "\x1b[34m"
+#define ANSI_MAGENTA "\x1b[35m"
+#define ANSI_CYAN    "\x1b[36m"
+
 void kputc(char c);
 void kputs(const char *s);
+void kansi(const char *seq);
 void kprint_u64(uint64_t val);
 void kprint_i64(int64_t val);
 void kprint_hex(uint64_t val);

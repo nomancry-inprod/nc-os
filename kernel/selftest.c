@@ -3,7 +3,9 @@
 
 static bool check_case(const char *name, bool cond) {
     kputs("  [");
+    kansi(cond ? (ANSI_BOLD ANSI_GREEN) : (ANSI_BOLD ANSI_RED));
     kputs(cond ? "PASS" : "FAIL");
+    kansi(ANSI_RESET);
     kputs("] ");
     kputs(name);
     kputs("\n");

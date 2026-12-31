@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 
-PROMPT_RE = re.compile(rb"nc-os:/[^\r\n>]*> $")
+PROMPT_RE = re.compile(rb"nc-os:/[^\r\n>]*> (?:\x1b\[[0-9;]*m)?$")
 
 
 def read_until(proc, marker=None, timeout=15.0):

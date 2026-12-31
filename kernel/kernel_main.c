@@ -46,77 +46,100 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     serial_init();
     vga_init();
 
-    kputs("\n============================================================\n");
-    kputs("  NC-OS v" NCOS_VERSION " (" NCOS_ARCH " Bare-Metal AI Kernel)\n");
-    kputs("============================================================\n");
+    kansi(ANSI_BOLD ANSI_CYAN);
+    kputs("\n+==========================================================+\n");
+    kputs("|  NC-OS v" NCOS_VERSION " (" NCOS_ARCH " Bare-Metal AI Kernel)            |\n");
+    kputs("+==========================================================+\n");
+    kansi(ANSI_RESET);
+
+    kansi(ANSI_DIM);
     kputs("[boot] multiboot_magic=");
     kprint_hex((uint64_t)mb_magic);
     kputs(" mb_info=");
     kprint_hex(mb_info_addr);
     kputs("\n");
+    kansi(ANSI_RESET);
 
     gdt_tss_init();
-    kputs("[init] 64-bit GDT (Ring-0 + Ring-3) + TSS loaded\n");
+    kansi(ANSI_GREEN); kputs("[init] 64-bit GDT (Ring-0 + Ring-3) + TSS loaded\n"); kansi(ANSI_RESET);
 
     idt_init();
-    kputs("[init] 64-bit IDT + 8259A PIC remapped\n");
+    kansi(ANSI_GREEN); kputs("[init] 64-bit IDT + 8259A PIC remapped\n"); kansi(ANSI_RESET);
 
     pit_init(100U);
-    kputs("[init] 8254 PIT timer configured at 100 Hz\n");
+    kansi(ANSI_GREEN); kputs("[init] 8254 PIT timer configured at 100 Hz\n"); kansi(ANSI_RESET);
 
     kbd_init();
-    kputs("[init] PS/2 keyboard IRQ1 driver ready\n");
+    kansi(ANSI_GREEN); kputs("[init] PS/2 keyboard IRQ1 driver ready\n"); kansi(ANSI_RESET);
 
     pmm_init();
-    kputs("[init] PMM 4 MiB (1024 x 4 KiB frames) ready\n");
+    kansi(ANSI_GREEN); kputs("[init] PMM 4 MiB (1024 x 4 KiB frames) ready\n"); kansi(ANSI_RESET);
 
     kheap_init();
-    kputs("[init] KHeap 2 MiB allocator with magic canaries ready\n");
+    kansi(ANSI_GREEN); kputs("[init] KHeap 2 MiB allocator with magic canaries ready\n"); kansi(ANSI_RESET);
 
     ipc_init();
-    kputs("[init] Kernel IPC mailbox bus ready\n");
+    kansi(ANSI_GREEN); kputs("[init] Kernel IPC mailbox bus ready\n"); kansi(ANSI_RESET);
 
     ramfs_init();
-    kputs("[init] RamFS virtual filesystem mounted\n");
+    kansi(ANSI_GREEN); kputs("[init] RamFS virtual filesystem mounted\n"); kansi(ANSI_RESET);
 
     if (virtio_blk_init()) {
         ncfs_blk_ops_t ops;
         ops.read_sector  = virtio_blk_read_sector;
         ops.write_sector = virtio_blk_write_sector;
         ncfs_bind_ops(ops);
+        kansi(ANSI_GREEN);
         kputs("[init] VirtIO-Blk PCI disk ready (sectors=");
         kprint_u64(virtio_blk_capacity_sectors());
         kputs(")\n");
+        kansi(ANSI_RESET);
         if (ncfs_mount()) {
+            kansi(ANSI_GREEN);
             kputs("[init] NCFS persistent filesystem auto-mounted (CRC32 OK)\n");
+            kansi(ANSI_RESET);
         }
     } else {
+        kansi(ANSI_YELLOW);
         kputs("[init] VirtIO-Blk PCI disk not attached (RAM-only mode)\n");
+        kansi(ANSI_RESET);
     }
 
     if (virtio_net_init()) {
+        kansi(ANSI_GREEN);
         kputs("[init] VirtIO-Net PCI NIC ready (IP=10.0.2.15 GW=10.0.2.2)\n");
+        kansi(ANSI_RESET);
     } else {
+        kansi(ANSI_YELLOW);
         kputs("[init] VirtIO-Net PCI NIC not attached\n");
+        kansi(ANSI_RESET);
     }
 
     sched_init();
     if (sched_spawn("ai_watchdog", ai_watchdog_task, NULL, 8U) > 0) {
+        kansi(ANSI_GREEN);
         kputs("[init] Preemptive-tick x86_64 scheduler + ai_watchdog ready\n");
+        kansi(ANSI_RESET);
     }
 
     ai_init();
     ai_attn_init();
     ai_mem_init();
+    kansi(ANSI_CYAN);
     kputs("[init] NC-MLP-Q16 + Q16 Self-Attention + EWMA reflex engine ready\n");
+    kansi(ANSI_RESET);
     if (virtio_blk_ready() && ai_mem_load_disk() && ai_mem_count() > 0U) {
+        kansi(ANSI_CYAN);
         kputs("[init] AI vector RAG memory auto-loaded (");
         kprint_u64(ai_mem_count());
         kputs(" facts, CRC32 OK)\n");
+        kansi(ANSI_RESET);
     }
 
     if (virtio_net_ready() && sched_spawn("net_rpc_daemon", net_rpc_daemon_task, NULL, 6U) > 0) {
+        kansi(ANSI_CYAN);
         kputs("[init] Bare-metal UDP:9000 AI-RPC & TCP:8080 HTTP/1.0 JSON daemon listening\n");
+        kansi(ANSI_RESET);
     }
 
     cpu_sti();

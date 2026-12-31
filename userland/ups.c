@@ -8,6 +8,20 @@ static const char *state_name(uint32_t st) {
     return "UNUSED  ";
 }
 
+static void print_u64_col(uint64_t val, uint32_t width) {
+    uint64_t tmp = val;
+    uint32_t digits = 1U;
+    uint32_t i;
+    while (tmp >= 10ULL) {
+        tmp /= 10ULL;
+        digits++;
+    }
+    u_print_u64(val);
+    for (i = digits; i < width; i++) {
+        (void)sys_print(" ");
+    }
+}
+
 int main(int argc, char **argv) {
     ncos_proc_info_t procs[12];
     int64_t n;
@@ -21,16 +35,13 @@ int main(int argc, char **argv) {
         (void)sys_print("[user-c/ups] sys_ps failed\n");
         return 1;
     }
-    (void)sys_print("PID PPID STATE    PRIO NAME\n");
+    (void)sys_print("PID  PPID STATE    PRIO NAME\n");
     for (i = 0; i < n; i++) {
-        u_print_u64((uint64_t)procs[i].pid);
-        (void)sys_print("   ");
-        u_print_u64((uint64_t)procs[i].ppid);
-        (void)sys_print("    ");
+        print_u64_col((uint64_t)procs[i].pid, 5U);
+        print_u64_col((uint64_t)procs[i].ppid, 5U);
         (void)sys_print(state_name(procs[i].state));
         (void)sys_print(" ");
-        u_print_u64((uint64_t)procs[i].priority);
-        (void)sys_print("   ");
+        print_u64_col((uint64_t)procs[i].priority, 5U);
         (void)sys_print(procs[i].name);
         (void)sys_print("\n");
     }

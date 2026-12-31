@@ -611,27 +611,38 @@ static void print_2d(uint8_t v) {
 }
 
 static void cmd_help(void) {
-    kputs("NC-OS v" NCOS_VERSION " (" NCOS_ARCH ") Commands:\n");
+    kansi(ANSI_BOLD ANSI_CYAN);
+    kputs("NC-OS v" NCOS_VERSION " (" NCOS_ARCH ") Commands\n");
+    kansi(ANSI_RESET);
+
+    kansi(ANSI_BOLD ANSI_YELLOW); kputs(" [System & Scheduler]\n"); kansi(ANSI_RESET);
     kputs("  help                       - Show this help\n");
     kputs("  uname | uptime | date      - Version, PIT ticks, CMOS RTC UTC clock\n");
     kputs("  mem | pmm                  - KHeap canaries & 4 KiB PMM page stats\n");
-    kputs("  ps | top                   - List tasks, CPU ticks & preempt quanta\n");
+    kputs("  ps | top | ups             - List tasks, CPU ticks & Ring-3 SYS_PS\n");
     kputs("  spawn <name> | kill <pid>  - Spawn/terminate background AI agent tasks\n");
-    kputs("  yield                      - Trigger context switch\n");
+    kputs("  yield | preempt            - Context switch & hardware IRQ0 proof\n");
     kputs("  ipc <send|recv|stats>      - Kernel IPC mailbox bus\n");
+    kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
+
+    kansi(ANSI_BOLD ANSI_YELLOW); kputs(" [Filesystem & Shell]\n"); kansi(ANSI_RESET);
     kputs("  pwd | cd | mkdir | ls [-a] - Hierarchical RamFS directory navigation\n");
     kputs("  cat|write|cp|mv|rm|echo    - RamFS file I/O, copy, move & echo\n");
-    kputs("  grep | wc | cmd1|cmd2 > f  - Search, word count, shell pipes & redirection (>, >>)\n");
-    kputs("  sh <file> | /mnt/ncfs      - Run shell script (auto-runs /mnt/ncfs/rc.sh on boot)\n");
+    kputs("  grep | wc | cmd1|cmd2 > f  - Search, word count, pipes & redirection (>, >>)\n");
+    kputs("  sh <file> | /mnt/ncfs      - Run script (auto-runs /mnt/ncfs/rc.sh on boot)\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
-    kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
     kputs("  env | export K=V | unset K - Shell environment variables ($VAR expansion)\n");
-    kputs("  jobs | wait <pid> | cmd &  - Background Ring-3 jobs & POSIX SYS_WAIT/SYS_SLEEP\n");
+    kputs("  history | !! | !<n>        - Command history & replay (Up/Down arrows)\n");
+
+    kansi(ANSI_BOLD ANSI_YELLOW); kputs(" [Ring-3 Userland & Network]\n"); kansi(ANSI_RESET);
+    kputs("  jobs | wait <pid> | cmd &  - Background Ring-3 jobs & POSIX SYS_WAIT/SLEEP\n");
     kputs("  ring3 [hello|fsio|fault|brk|pipe|args|sleep|mp] - Run Ring-3 ELF64\n");
-    kputs("  preempt                    - Prove hardware IRQ0 preemption of non-yielding hog\n");
     kputs("  mkbin <hello|probe|fsio|pipe|args|sleep|fault> <file> - Install ELF64 to NCFS\n");
     kputs("  exec <file> [args...] [&]  - Run Ring-3 ELF64 with argc/argv (optional bg '&')\n");
+    kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
+
+    kansi(ANSI_BOLD ANSI_MAGENTA); kputs(" [AI Neural Core (Q16.16)]\n"); kansi(ANSI_RESET);
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
@@ -639,8 +650,6 @@ static void cmd_help(void) {
     kputs("  ai remember|recall <text>  - Q16.16 vector associative memory (RAG)\n");
     kputs("  ai reflex | ai agent [audit] - EWMA reflex & autonomous watchdog audit\n");
     kputs("  ai auto <on|off> | ? <msg> - Natural-language AI shell router\n");
-    kputs("  history | !! | !<n>        - Command history & replay (Up/Down arrows)\n");
-    kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
 }
 
 static void cmd_date(void) {
@@ -1608,6 +1617,7 @@ static void cmd_exec(const char *args) {
     vmm_destroy_user_space(&uspace);
 
     g_last_exit_code = rc;
+    kansi(ANSI_DIM);
     kputs("[exec] ");
     kputs(fname);
     kputs(" cr3=");
@@ -1617,6 +1627,7 @@ static void cmd_exec(const char *args) {
     kputs(" exited cleanly with code=");
     kprint_i64(rc);
     kputs("\n");
+    kansi(ANSI_RESET);
 }
 
 static bool vfs_exists_file(const char *path) {
@@ -2987,9 +2998,11 @@ void shell_run(void) {
 
     for (;;) {
         size_t hist_cursor = g_hist_count;
+        kansi(ANSI_BOLD ANSI_CYAN);
         kputs("nc-os:");
         kputs(g_cwd);
         kputs("> ");
+        kansi(ANSI_RESET);
         len = 0U;
         for (;;) {
             char c = kgetc_blocking();

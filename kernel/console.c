@@ -45,6 +45,15 @@ void kputs(const char *s) {
     }
 }
 
+void kansi(const char *seq) {
+    if (!seq || g_cap_buf != NULL) {
+        return;
+    }
+    while (*seq != '\0') {
+        serial_putc(*seq++);
+    }
+}
+
 void kprint_u64(uint64_t val) {
     char buf[24];
     ku64_to_str(val, buf, sizeof(buf));
