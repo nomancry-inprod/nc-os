@@ -21,6 +21,8 @@ typedef struct {
     uint32_t     priority;
     vmm_space_t *vmm;
     uint64_t     umode_saved_rsp;
+    int64_t      exit_code;
+    bool         has_exit_code;
     uint64_t     kstack_top;
     uint8_t      stack[TASK_STACK_SIZE] __attribute__((aligned(16)));
     uint8_t      irq_stack[TASK_IRQ_STACK_SIZE] __attribute__((aligned(16)));
@@ -107,7 +109,13 @@ int sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t prior
 
 bool sched_kill(uint32_t pid) {
     size_t i;
+    uint64_t flags;
     if (pid == 0U) {
+        return false;
+    }
+    flags = irq_save_disable();
+    if (pid == g_tasks[g_current].pid) {
+        irq_restore(flags);
         return false;
     }
     for (i = 1; i < SCHED_MAX_TASKS; i++) {
@@ -115,10 +123,18 @@ bool sched_kill(uint32_t pid) {
             (g_tasks[i].state == TASK_READY ||
              g_tasks[i].state == TASK_RUNNING ||
              g_tasks[i].state == TASK_SLEEPING)) {
+            if (g_tasks[i].vmm != NULL) {
+                vmm_destroy_user_space(g_tasks[i].vmm);
+                g_tasks[i].vmm = NULL;
+            }
+            g_tasks[i].exit_code = -9;
+            g_tasks[i].has_exit_code = true;
             g_tasks[i].state = TASK_ZOMBIE;
+            irq_restore(flags);
             return true;
         }
     }
+    irq_restore(flags);
     return false;
 }
 
@@ -265,9 +281,38 @@ bool sched_is_alive(uint32_t pid) {
     return false;
 }
 
-bool sched_wait_pid(uint32_t pid, uint64_t timeout_ms) {
+void sched_set_current_exit_code(int64_t code) {
+    g_tasks[g_current].exit_code = code;
+    g_tasks[g_current].has_exit_code = true;
+}
+
+bool sched_get_exit_code(uint32_t pid, int64_t *out_code) {
+    size_t i;
+    for (i = 0U; i < SCHED_MAX_TASKS; i++) {
+        if (g_tasks[i].pid == pid && g_tasks[i].state != TASK_UNUSED) {
+            if (out_code) {
+                *out_code = g_tasks[i].has_exit_code ? g_tasks[i].exit_code : 0;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sched_wait_pid_code(uint32_t pid, uint64_t timeout_ms, int64_t *out_code) {
     uint64_t start_ms;
+    bool found = false;
+    size_t i;
     if (pid == 0U || pid == sched_current_pid()) {
+        return false;
+    }
+    for (i = 0U; i < SCHED_MAX_TASKS; i++) {
+        if (g_tasks[i].pid == pid && g_tasks[i].state != TASK_UNUSED) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
         return false;
     }
     start_ms = pit_uptime_ms();
@@ -277,7 +322,12 @@ bool sched_wait_pid(uint32_t pid, uint64_t timeout_ms) {
         }
         sched_yield();
     }
+    (void)sched_get_exit_code(pid, out_code);
     return true;
+}
+
+bool sched_wait_pid(uint32_t pid, uint64_t timeout_ms) {
+    return sched_wait_pid_code(pid, timeout_ms, NULL);
 }
 
 uint32_t sched_current_pid(void) {

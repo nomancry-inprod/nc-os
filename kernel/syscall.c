@@ -29,6 +29,124 @@ static bool check_user_cstr(const vmm_space_t *sp, uint64_t addr, bool is_user, 
     return false;
 }
 
+
+#define PROC_MAX_SPAWN 4U
+
+typedef struct {
+    bool     in_use;
+    uint32_t pid;
+    uint8_t  elf_buf[4096];
+    size_t   elf_len;
+    int      argc;
+    char     argv0[RAMFS_MAX_PATH];
+    char     argv1[48];
+} proc_spawn_ctx_t;
+
+static proc_spawn_ctx_t g_spawn_pool[PROC_MAX_SPAWN];
+
+static void proc_ring3_trampoline(void *arg) {
+    proc_spawn_ctx_t *ctx = (proc_spawn_ctx_t *)arg;
+    void *pages[VMM_MAX_BASE_PAGES];
+    vmm_space_t uspace;
+    uint64_t entry = 0U;
+    uint64_t user_rsp = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
+    uint64_t argv_vaddr = 0U;
+    const char *argv_ptrs[2];
+    int64_t rc;
+    size_t i;
+
+    for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+        pages[i] = pmm_alloc_page();
+    }
+    if (!elf64_load_into_pages(ctx->elf_buf, ctx->elf_len, pages, VMM_MAX_BASE_PAGES, &entry) ||
+        !vmm_create_user_space_pages(pages, VMM_MAX_BASE_PAGES, true, &uspace)) {
+        for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+            if (pages[i]) {
+                (void)pmm_free_page(pages[i]);
+            }
+        }
+        sched_set_current_exit_code(-1);
+        ctx->in_use = false;
+        return;
+    }
+
+    argv_ptrs[0] = ctx->argv0;
+    argv_ptrs[1] = ctx->argv1;
+    (void)elf64_setup_user_argv((uint8_t *)pages[3], VMM_USER_VADDR + 0x3000ULL,
+                                ctx->argc, argv_ptrs, &user_rsp, &argv_vaddr);
+    sched_set_current_vmm(&uspace);
+    rc = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(),
+                             (uint64_t)ctx->argc, argv_vaddr);
+    sched_set_current_vmm(NULL);
+    vmm_destroy_user_space(&uspace);
+    sched_set_current_exit_code(rc);
+    ctx->in_use = false;
+}
+
+static int64_t proc_spawn_elf(const char *path, const char *arg1) {
+    int slot = -1;
+    size_t i;
+    size_t elen = 0U;
+    bool loaded = false;
+    int pid;
+    const char *base = path;
+    char tname[SCHED_NAME_MAX];
+
+    for (i = 0U; i < PROC_MAX_SPAWN; i++) {
+        if (!g_spawn_pool[i].in_use ||
+            (g_spawn_pool[i].pid != 0U && !sched_is_alive(g_spawn_pool[i].pid))) {
+            slot = (int)i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        return -1;
+    }
+
+    kmemset(&g_spawn_pool[slot], 0, sizeof(proc_spawn_ctx_t));
+    if (kstrncmp(path, "/mnt/ncfs/", 10U) == 0 && ncfs_is_mounted()) {
+        loaded = ncfs_read(path + 10U, g_spawn_pool[slot].elf_buf, sizeof(g_spawn_pool[slot].elf_buf), &elen);
+    } else if (ramfs_read(path, (char *)g_spawn_pool[slot].elf_buf, sizeof(g_spawn_pool[slot].elf_buf), &elen)) {
+        loaded = true;
+    } else if (ncfs_is_mounted() &&
+               ncfs_read(path, g_spawn_pool[slot].elf_buf, sizeof(g_spawn_pool[slot].elf_buf), &elen)) {
+        loaded = true;
+    }
+
+    if (!loaded || elen < 64U ||
+        g_spawn_pool[slot].elf_buf[0] != 0x7FU ||
+        g_spawn_pool[slot].elf_buf[1] != 'E' ||
+        g_spawn_pool[slot].elf_buf[2] != 'L' ||
+        g_spawn_pool[slot].elf_buf[3] != 'F') {
+        return -1;
+    }
+
+    g_spawn_pool[slot].elf_len = elen;
+    kstrncpy(g_spawn_pool[slot].argv0, path, sizeof(g_spawn_pool[slot].argv0));
+    if (arg1 && arg1[0] != '\0') {
+        kstrncpy(g_spawn_pool[slot].argv1, arg1, sizeof(g_spawn_pool[slot].argv1));
+        g_spawn_pool[slot].argc = 2;
+    } else {
+        g_spawn_pool[slot].argc = 1;
+    }
+
+    for (i = 0U; path[i] != '\0'; i++) {
+        if (path[i] == '/') {
+            base = path + i + 1U;
+        }
+    }
+    kstrncpy(tname, (*base != '\0') ? base : "r3_child", sizeof(tname));
+
+    g_spawn_pool[slot].in_use = true;
+    pid = sched_spawn(tname, proc_ring3_trampoline, &g_spawn_pool[slot], 5U);
+    if (pid < 0) {
+        g_spawn_pool[slot].in_use = false;
+        return -1;
+    }
+    g_spawn_pool[slot].pid = (uint32_t)pid;
+    return (int64_t)pid;
+}
+
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t arg2) {
     vmm_space_t *cur_vmm = sched_current_vmm();
     bool is_user = (cur_vmm != NULL) || (vmm_read_cr3() != vmm_kernel_cr3());
@@ -86,8 +204,13 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             sched_sleep_ms(ms);
             return 0U;
         }
-        case SYS_WAIT:
-            return sched_wait_pid((uint32_t)arg0, 5000U) ? 0U : (uint64_t)(int64_t)-1;
+        case SYS_WAIT: {
+            int64_t code = 0;
+            if (!sched_wait_pid_code((uint32_t)arg0, 5000U, &code)) {
+                return (uint64_t)(int64_t)-1;
+            }
+            return (uint64_t)code;
+        }
         case SYS_IPC_SEND:
             if (!check_user_cstr(cur_vmm, arg2, is_user, IPC_MSG_MAX)) {
                 return SYS_EFAULT;
@@ -133,6 +256,26 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             kstrncpy((char *)(uintptr_t)arg1, hit.text, cap);
             return (uint64_t)(hit.score_q16 > 0 ? hit.score_q16 : 1);
         }
+        case SYS_SPAWN: {
+            char kpath[RAMFS_MAX_PATH];
+            char karg1[48];
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(kpath, (const char *)(uintptr_t)arg0, sizeof(kpath));
+            karg1[0] = '\0';
+            if (arg1 != 0U) {
+                if (!check_user_cstr(cur_vmm, arg1, is_user, sizeof(karg1))) {
+                    return SYS_EFAULT;
+                }
+                kstrncpy(karg1, (const char *)(uintptr_t)arg1, sizeof(karg1));
+            }
+            return (uint64_t)proc_spawn_elf(kpath, (arg1 != 0U) ? karg1 : NULL);
+        }
+        case SYS_KILL:
+            return sched_kill((uint32_t)arg0) ? 1U : 0U;
+        case SYS_DUP2:
+            return (uint64_t)fd_dup2((int)arg0, (int)arg1);
         default:
             return UINT64_MAX;
     }

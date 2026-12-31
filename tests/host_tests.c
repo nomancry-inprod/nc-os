@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.18.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.19.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.18.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.19.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.18.0") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.19.0") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -677,6 +677,40 @@ static void test_wx_and_posix_fd(void) {
             assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
             assert(ramfs_read("/bin/aiclient.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
             assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+            assert(ramfs_read("/bin/worker.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
+            assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+            assert(ramfs_read("/bin/spawndemo.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
+            assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+            assert(ramfs_read("/bin/ugrep.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
+            assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+        }
+
+        /* 9. Ring-3 stdin (fd=0) buffer & fd_dup2 positive + negative tests */
+        {
+            int32_t pfds[2] = { -1, -1 };
+            char dbuf[32];
+
+            fd_reset_table();
+            assert(fd_read(0, dbuf, 8U) == -1); /* inactive stdin fails */
+            fd_set_stdin_buf("STDIN_PIPE_OK", 13U);
+            kmemset(dbuf, 0, sizeof(dbuf));
+            assert(fd_read(0, dbuf, sizeof(dbuf) - 1U) == 13 && kstrcmp(dbuf, "STDIN_PIPE_OK") == 0);
+            assert(fd_read(0, dbuf, 8U) == 0); /* EOF */
+            fd_clear_stdin();
+            assert(fd_read(0, dbuf, 8U) == -1);
+
+            /* fd_dup2 redirecting pipe -> fd 0 and fd 1 */
+            assert(fd_dup2(-1, 0) == -1);
+            assert(fd_dup2(10, 0) == -1);
+            assert(fd_pipe(pfds) == 0);
+            assert(fd_dup2(pfds[0], 0) == 0);
+            assert(fd_dup2(pfds[1], 1) == 1);
+            assert(fd_write(1, "DUP2_OK", 7U) == 7);
+            kmemset(dbuf, 0, sizeof(dbuf));
+            assert(fd_read(0, dbuf, sizeof(dbuf) - 1U) == 7 && kstrcmp(dbuf, "DUP2_OK") == 0);
+            assert(fd_close(0) == 0 && fd_close(1) == 0);
+            assert(fd_close(pfds[0]) == 0 && fd_close(pfds[1]) == 0);
+            assert(fd_pipe_active_count() == 0U);
         }
     }
 }

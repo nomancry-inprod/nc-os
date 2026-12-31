@@ -55,6 +55,9 @@ void ramfs_init(void) {
     ramfs_write("/bin/sysinfo.elf", (const char *)g_user_bin_sysinfo, g_user_bin_sysinfo_len, true);
     ramfs_write("/bin/heapdemo.elf", (const char *)g_user_bin_heapdemo, g_user_bin_heapdemo_len, true);
     ramfs_write("/bin/aiclient.elf", (const char *)g_user_bin_aiclient, g_user_bin_aiclient_len, true);
+    ramfs_write("/bin/worker.elf", (const char *)g_user_bin_worker, g_user_bin_worker_len, true);
+    ramfs_write("/bin/spawndemo.elf", (const char *)g_user_bin_spawndemo, g_user_bin_spawndemo_len, true);
+    ramfs_write("/bin/ugrep.elf", (const char *)g_user_bin_ugrep, g_user_bin_ugrep_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {

@@ -276,6 +276,7 @@ static void bg_ring3_job_task(void *arg) {
                                          (uint64_t)job->argc, argv_vaddr);
     sched_set_current_vmm(NULL);
     vmm_destroy_user_space(&uspace);
+    sched_set_current_exit_code(job->exit_code);
     job->done = true;
 }
 
@@ -284,6 +285,12 @@ static void cmd_jobs(void) {
     size_t count = 0U;
     for (i = 0U; i < SHELL_MAX_JOBS; i++) {
         if (g_jobs[i].used) {
+            if (!g_jobs[i].done && !sched_is_alive(g_jobs[i].pid)) {
+                int64_t kcode = -9;
+                (void)sched_get_exit_code(g_jobs[i].pid, &kcode);
+                g_jobs[i].exit_code = kcode;
+                g_jobs[i].done = true;
+            }
             kputs("[");
             kprint_u64(g_jobs[i].job_id);
             kputs("] pid=");
@@ -320,6 +327,12 @@ static void cmd_wait(const char *args) {
     }
     for (i = 0U; i < SHELL_MAX_JOBS; i++) {
         if (g_jobs[i].used && g_jobs[i].pid == (uint32_t)pid) {
+            if (!g_jobs[i].done) {
+                int64_t kcode = -9;
+                (void)sched_get_exit_code(g_jobs[i].pid, &kcode);
+                g_jobs[i].exit_code = kcode;
+                g_jobs[i].done = true;
+            }
             kputs("[wait] pid=");
             kprint_u64(pid);
             kputs(" finished code=");
@@ -1560,6 +1573,9 @@ static void cmd_exec(const char *args) {
     (void)elf64_setup_user_argv((uint8_t *)(uintptr_t)(elf_user_arena_base() + 0x3000ULL),
                                 VMM_USER_VADDR + 0x3000ULL, argc, argv_ptrs, &user_rsp, &argv_vaddr);
     fd_reset_table();
+    if (g_stdin_active && g_stdin_buf) {
+        fd_set_stdin_buf(g_stdin_buf, g_stdin_len);
+    }
     sched_set_current_vmm(&uspace);
     rc = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(), (uint64_t)argc, argv_vaddr);
     sched_set_current_vmm(NULL);
@@ -2573,7 +2589,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "spawndemo", "worker", "ugrep",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

@@ -42,6 +42,10 @@ typedef struct {
 
 static fd_entry_t g_fds[FD_MAX];
 static kpipe_t    g_pipes[PIPE_MAX];
+static char       g_stdin_pipe_buf[RAMFS_MAX_CONTENT];
+static size_t     g_stdin_pipe_len = 0U;
+static size_t     g_stdin_pipe_pos = 0U;
+static bool       g_stdin_pipe_active = false;
 
 #ifdef NCOS_HOST_TEST
 static char   g_host_stdout[512];
@@ -52,9 +56,32 @@ const char *fd_host_stdout_buf(void) {
 }
 #endif
 
+void fd_set_stdin_buf(const char *data, size_t len) {
+    if (!data || len == 0U) {
+        g_stdin_pipe_len = 0U;
+        g_stdin_pipe_pos = 0U;
+        g_stdin_pipe_active = true;
+        return;
+    }
+    if (len > sizeof(g_stdin_pipe_buf)) {
+        len = sizeof(g_stdin_pipe_buf);
+    }
+    kmemcpy(g_stdin_pipe_buf, data, len);
+    g_stdin_pipe_len = len;
+    g_stdin_pipe_pos = 0U;
+    g_stdin_pipe_active = true;
+}
+
+void fd_clear_stdin(void) {
+    g_stdin_pipe_len = 0U;
+    g_stdin_pipe_pos = 0U;
+    g_stdin_pipe_active = false;
+}
+
 void fd_reset_table(void) {
     kmemset(g_fds, 0, sizeof(g_fds));
     kmemset(g_pipes, 0, sizeof(g_pipes));
+    fd_clear_stdin();
 #ifdef NCOS_HOST_TEST
     kmemset(g_host_stdout, 0, sizeof(g_host_stdout));
     g_host_stdout_len = 0U;
@@ -265,7 +292,25 @@ int64_t fd_read(int fd, void *buf, size_t len) {
     size_t avail;
     size_t to_copy;
 
-    if (!buf || fd < 3 || fd >= (int)FD_MAX) {
+    if (!buf || fd < 0 || fd >= (int)FD_MAX) {
+        return -1;
+    }
+    if (fd == 0 && !g_fds[0].in_use) {
+        if (!g_stdin_pipe_active) {
+            return -1;
+        }
+        if (g_stdin_pipe_pos >= g_stdin_pipe_len) {
+            return 0;
+        }
+        avail = g_stdin_pipe_len - g_stdin_pipe_pos;
+        to_copy = (len < avail) ? len : avail;
+        if (to_copy > 0U) {
+            kmemcpy(buf, &g_stdin_pipe_buf[g_stdin_pipe_pos], to_copy);
+            g_stdin_pipe_pos += to_copy;
+        }
+        return (int64_t)to_copy;
+    }
+    if ((fd == 1 || fd == 2) && !g_fds[fd].in_use) {
         return -1;
     }
     e = &g_fds[fd];
@@ -310,7 +355,7 @@ int64_t fd_write(int fd, const void *buf, size_t len) {
     if (!buf || fd < 1 || fd >= (int)FD_MAX) {
         return -1;
     }
-    if (fd == 1 || fd == 2) {
+    if ((fd == 1 || fd == 2) && !g_fds[fd].in_use) {
         const char *s = (const char *)buf;
         for (i = 0U; i < len; i++) {
 #ifdef NCOS_HOST_TEST
@@ -375,7 +420,7 @@ int64_t fd_close(int fd) {
     fd_entry_t *e;
     bool ok = true;
 
-    if (fd < 3 || fd >= (int)FD_MAX) {
+    if (fd < 0 || fd >= (int)FD_MAX) {
         return -1;
     }
     e = &g_fds[fd];
@@ -399,4 +444,28 @@ int64_t fd_close(int fd) {
     }
     kmemset(e, 0, sizeof(*e));
     return ok ? 0 : -1;
+}
+
+int64_t fd_dup2(int oldfd, int newfd) {
+    fd_entry_t *src;
+    if (oldfd < 0 || oldfd >= (int)FD_MAX || newfd < 0 || newfd >= (int)FD_MAX) {
+        return -1;
+    }
+    src = &g_fds[oldfd];
+    if (!src->in_use) {
+        return -1;
+    }
+    if (oldfd == newfd) {
+        return (int64_t)newfd;
+    }
+    if (g_fds[newfd].in_use) {
+        (void)fd_close(newfd);
+    }
+    g_fds[newfd] = *src;
+    if (src->backend == FD_BACKEND_PIPE_R) {
+        g_pipes[src->pipe_idx].readers++;
+    } else if (src->backend == FD_BACKEND_PIPE_W) {
+        g_pipes[src->pipe_idx].writers++;
+    }
+    return (int64_t)newfd;
 }

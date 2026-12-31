@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.18.0"
+#define NCOS_VERSION "0.19.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -213,6 +213,9 @@ bool     sched_kill(uint32_t pid);
 void     sched_yield(void);
 void     sched_sleep_ms(uint64_t ms);
 bool     sched_is_alive(uint32_t pid);
+void     sched_set_current_exit_code(int64_t code);
+bool     sched_get_exit_code(uint32_t pid, int64_t *out_code);
+bool     sched_wait_pid_code(uint32_t pid, uint64_t timeout_ms, int64_t *out_code);
 bool     sched_wait_pid(uint32_t pid, uint64_t timeout_ms);
 void     sched_on_pit_tick(void);
 void     sched_task_exit(void);
@@ -421,6 +424,9 @@ bool   ai_mem_load_disk(void);
 #define SYS_IPC_RECV     16U
 #define SYS_AI_ASK       17U
 #define SYS_AI_RECALL    18U
+#define SYS_SPAWN        19U
+#define SYS_KILL         20U
+#define SYS_DUP2         21U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U
@@ -437,6 +443,9 @@ int64_t fd_open(const char *path, uint32_t flags);
 int64_t fd_read(int fd, void *buf, size_t len);
 int64_t fd_write(int fd, const void *buf, size_t len);
 int64_t fd_close(int fd);
+int64_t fd_dup2(int oldfd, int newfd);
+void    fd_set_stdin_buf(const char *data, size_t len);
+void    fd_clear_stdin(void);
 #ifdef NCOS_HOST_TEST
 const char *fd_host_stdout_buf(void);
 #endif

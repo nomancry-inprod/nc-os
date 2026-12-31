@@ -22,6 +22,9 @@
 #define SYS_IPC_RECV     16U
 #define SYS_AI_ASK       17U
 #define SYS_AI_RECALL    18U
+#define SYS_SPAWN        19U
+#define SYS_KILL         20U
+#define SYS_DUP2         21U
 
 static inline uint64_t ncos_syscall0(uint64_t num) {
     uint64_t ret;
@@ -55,8 +58,23 @@ static inline uint64_t ncos_syscall2(uint64_t num, uint64_t a0, uint64_t a1) {
     return ret;
 }
 
+static inline int64_t  sys_read(int fd, void *buf, size_t len) {
+    return (int64_t)ncos_syscall3(SYS_READ, (uint64_t)fd, (uint64_t)(uintptr_t)buf, (uint64_t)len);
+}
 static inline int64_t  sys_write(int fd, const void *buf, size_t len) {
     return (int64_t)ncos_syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)(uintptr_t)buf, (uint64_t)len);
+}
+static inline int64_t  sys_wait(uint64_t pid) {
+    return (int64_t)ncos_syscall1(SYS_WAIT, pid);
+}
+static inline int64_t  sys_spawn(const char *path, const char *arg1) {
+    return (int64_t)ncos_syscall2(SYS_SPAWN, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)arg1);
+}
+static inline int64_t  sys_kill(uint64_t pid) {
+    return (int64_t)ncos_syscall1(SYS_KILL, pid);
+}
+static inline int64_t  sys_dup2(int oldfd, int newfd) {
+    return (int64_t)ncos_syscall2(SYS_DUP2, (uint64_t)oldfd, (uint64_t)newfd);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);
