@@ -432,6 +432,68 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             return vmm_mmap(cur_vmm, (size_t)arg0);
         case SYS_MUNMAP:
             return vmm_munmap(cur_vmm, arg0, (size_t)arg1) ? 0U : (uint64_t)(int64_t)-1;
+        case SYS_TIME: {
+            rtc_time_t rt;
+            ncos_time_t *ut = (ncos_time_t *)(uintptr_t)arg0;
+            if (arg0 == 0U || (is_user && !vmm_is_user_range_space(cur_vmm, arg0, sizeof(ncos_time_t), true))) {
+                return SYS_EFAULT;
+            }
+            rtc_read(&rt);
+            ut->year      = rt.year;
+            ut->month     = rt.month;
+            ut->day       = rt.day;
+            ut->hour      = rt.hour;
+            ut->minute    = rt.minute;
+            ut->second    = rt.second;
+            ut->reserved  = 0U;
+            ut->uptime_ms = pit_uptime_ms();
+            return 0U;
+        }
+        case SYS_RENAME: {
+            char ksrc[RAMFS_MAX_PATH];
+            char kdst[RAMFS_MAX_PATH];
+            static char rbuf[RAMFS_MAX_CONTENT];
+            size_t rlen = 0U;
+            bool src_ncfs;
+            bool dst_ncfs;
+            if (!check_user_cstr(cur_vmm, arg0, is_user, RAMFS_MAX_PATH) ||
+                !check_user_cstr(cur_vmm, arg1, is_user, RAMFS_MAX_PATH)) {
+                return SYS_EFAULT;
+            }
+            kstrncpy(ksrc, (const char *)(uintptr_t)arg0, sizeof(ksrc));
+            kstrncpy(kdst, (const char *)(uintptr_t)arg1, sizeof(kdst));
+            if (kstrcmp(ksrc, kdst) == 0) {
+                return 0U;
+            }
+            src_ncfs = (kstrncmp(ksrc, "/mnt/ncfs/", 10U) == 0);
+            dst_ncfs = (kstrncmp(kdst, "/mnt/ncfs/", 10U) == 0);
+            if (src_ncfs) {
+                if (!ncfs_is_mounted() || !ncfs_read(ksrc + 10U, (uint8_t *)rbuf, sizeof(rbuf), &rlen)) {
+                    return (uint64_t)(int64_t)-1;
+                }
+            } else {
+                ramfs_stat_t st;
+                if (!ramfs_stat(ksrc, &st) || st.readonly || st.is_dir ||
+                    !ramfs_read(ksrc, rbuf, sizeof(rbuf), &rlen)) {
+                    return (uint64_t)(int64_t)-1;
+                }
+            }
+            if (dst_ncfs) {
+                if (!ncfs_is_mounted() || !ncfs_write(kdst + 10U, (const uint8_t *)rbuf, rlen)) {
+                    return (uint64_t)(int64_t)-1;
+                }
+            } else {
+                if (!ramfs_write(kdst, rbuf, rlen, false)) {
+                    return (uint64_t)(int64_t)-1;
+                }
+            }
+            if (src_ncfs) {
+                (void)ncfs_delete(ksrc + 10U);
+            } else {
+                (void)ramfs_delete(ksrc);
+            }
+            return 0U;
+        }
         default:
             return UINT64_MAX;
     }

@@ -37,6 +37,19 @@
 #define SYS_UNLINK       31U
 #define SYS_MMAP         32U
 #define SYS_MUNMAP       33U
+#define SYS_TIME         34U
+#define SYS_RENAME       35U
+
+typedef struct {
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+    uint8_t  reserved;
+    uint64_t uptime_ms;
+} ncos_time_t;
 
 #define SIG_INT          2U
 #define SIG_KILL         9U
@@ -139,6 +152,12 @@ static inline uint64_t sys_mmap(size_t len) {
 }
 static inline int64_t  sys_munmap(uint64_t addr, size_t len) {
     return (int64_t)ncos_syscall2(SYS_MUNMAP, addr, (uint64_t)len);
+}
+static inline int64_t  sys_time(ncos_time_t *out) {
+    return (int64_t)ncos_syscall1(SYS_TIME, (uint64_t)(uintptr_t)out);
+}
+static inline int64_t  sys_rename(const char *src, const char *dst) {
+    return (int64_t)ncos_syscall2(SYS_RENAME, (uint64_t)(uintptr_t)src, (uint64_t)(uintptr_t)dst);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);

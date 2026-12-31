@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.24.0"
+#define NCOS_VERSION "0.25.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -454,6 +454,19 @@ bool   ai_mem_load_disk(void);
 #define SYS_UNLINK       31U
 #define SYS_MMAP         32U
 #define SYS_MUNMAP       33U
+#define SYS_TIME         34U
+#define SYS_RENAME       35U
+
+typedef struct {
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+    uint8_t  reserved;
+    uint64_t uptime_ms;
+} ncos_time_t;
 
 #define SIG_INT          2U
 #define SIG_KILL         9U

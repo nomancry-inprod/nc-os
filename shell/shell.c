@@ -197,11 +197,22 @@ static int64_t g_last_exit_code = 0;
 static void expand_env_vars(const char *src, char *dst, size_t cap) {
     size_t i = 0U;
     size_t out = 0U;
+    char quote = 0;
     if (!src || !dst || cap == 0U) {
         return;
     }
     while (src[i] != '\0' && out + 1U < cap) {
-        if (src[i] == '$' && src[i + 1U] == '?') {
+        if (quote == 0 && (src[i] == '\'' || src[i] == '"')) {
+            quote = src[i];
+            dst[out++] = src[i++];
+            continue;
+        }
+        if (quote != 0 && src[i] == quote) {
+            quote = 0;
+            dst[out++] = src[i++];
+            continue;
+        }
+        if (quote != '\'' && src[i] == '$' && src[i + 1U] == '?') {
             char rc_str[24];
             size_t j = 0U;
             ki64_to_str(g_last_exit_code, rc_str, sizeof(rc_str));
@@ -209,7 +220,7 @@ static void expand_env_vars(const char *src, char *dst, size_t cap) {
             while (rc_str[j] != '\0' && out + 1U < cap) {
                 dst[out++] = rc_str[j++];
             }
-        } else if (src[i] == '$' && is_env_char(src[i + 1U])) {
+        } else if (quote != '\'' && src[i] == '$' && is_env_char(src[i + 1U])) {
             char key[ENV_KEY_MAX];
             size_t klen = 0U;
             const char *val;
@@ -2220,7 +2231,22 @@ static void execute_single_cmd(const char *line) {
             g_last_exit_code = 0;
         }
     } else if (kstrcmp(cmd, "echo") == 0) {
-        kputs(p);
+        char qbuf[SHELL_LINE_MAX];
+        size_t qi = 0U;
+        size_t qo = 0U;
+        char qc = 0;
+        while (p[qi] != '\0' && qo + 1U < sizeof(qbuf)) {
+            if (qc == 0 && (p[qi] == '\'' || p[qi] == '"')) {
+                qc = p[qi++];
+            } else if (qc != 0 && p[qi] == qc) {
+                qc = 0;
+                qi++;
+            } else {
+                qbuf[qo++] = p[qi++];
+            }
+        }
+        qbuf[qo] = '\0';
+        kputs(qbuf);
         kputs("\n");
         g_last_exit_code = 0;
     } else if (kstrcmp(cmd, "cp") == 0) {
@@ -2559,9 +2585,19 @@ static void execute_pipeline_or_cmd(const char *line) {
     }
     redir_target[0] = '\0';
 
-    /* Find output redirection (> or >>) */
-    for (i = 0U; work[i] != '\0'; i++) {
-        if (work[i] == '>') {
+    /* Find output redirection (> or >>), ignoring quoted text */
+    {
+        char rq = 0;
+        for (i = 0U; work[i] != '\0'; i++) {
+            if (rq == 0 && (work[i] == '\'' || work[i] == '"')) {
+                rq = work[i];
+                continue;
+            }
+            if (rq != 0) {
+                if (work[i] == rq) rq = 0;
+                continue;
+            }
+            if (work[i] == '>') {
             const char *after;
             has_redir = true;
             if (work[i + 1U] == '>') {
@@ -2575,13 +2611,25 @@ static void execute_pipeline_or_cmd(const char *line) {
             trim_trailing_spaces(work);
             break;
         }
+        }
     }
 
-    /* Multi-stage Unix pipeline (cmd1 | cmd2 | cmd3 | cmd4) */
-    for (i = 0U; work[i] != '\0'; i++) {
-        if (work[i] == '|') {
-            pipe_pos = work + i;
-            break;
+    /* Multi-stage Unix pipeline (cmd1 | cmd2 | cmd3 | cmd4), ignoring quoted text */
+    {
+        char pq = 0;
+        for (i = 0U; work[i] != '\0'; i++) {
+            if (pq == 0 && (work[i] == '\'' || work[i] == '"')) {
+                pq = work[i];
+                continue;
+            }
+            if (pq != 0) {
+                if (work[i] == pq) pq = 0;
+                continue;
+            }
+            if (work[i] == '|') {
+                pipe_pos = work + i;
+                break;
+            }
         }
     }
 
@@ -2596,8 +2644,18 @@ static void execute_pipeline_or_cmd(const char *line) {
         while (*seg_start != '\0' && nstages < 4U) {
             const char *bar = seg_start;
             size_t slen;
-            while (*bar != '\0' && *bar != '|') {
-                bar++;
+            {
+                char sq = 0;
+                while (*bar != '\0') {
+                    if (sq == 0 && (*bar == '\'' || *bar == '"')) {
+                        sq = *bar;
+                    } else if (sq != 0 && *bar == sq) {
+                        sq = 0;
+                    } else if (sq == 0 && *bar == '|') {
+                        break;
+                    }
+                    bar++;
+                }
             }
             slen = (size_t)(bar - seg_start);
             if (slen >= SHELL_LINE_MAX) {
@@ -2684,9 +2742,14 @@ typedef enum {
 
 static const char *find_sub_str(const char *hay, const char *needle) {
     size_t nlen = kstrlen(needle);
+    char q = 0;
     if (nlen == 0U) return hay;
     while (*hay != '\0') {
-        if (kstrncmp(hay, needle, nlen) == 0) {
+        if (q == 0 && (*hay == '\'' || *hay == '"')) {
+            q = *hay;
+        } else if (q != 0 && *hay == q) {
+            q = 0;
+        } else if (q == 0 && kstrncmp(hay, needle, nlen) == 0) {
             return hay;
         }
         hay++;
@@ -2787,10 +2850,21 @@ static void execute_line(const char *line) {
     }
 
     ops[0] = CHAIN_OP_NONE;
-    while (p[i] != '\0' && nsegs < 8U) {
-        chain_op_t found = CHAIN_OP_NONE;
-        size_t adv = 0U;
-        if (p[i] == ';') {
+    {
+        char cq = 0;
+        while (p[i] != '\0' && nsegs < 8U) {
+            chain_op_t found = CHAIN_OP_NONE;
+            size_t adv = 0U;
+            if (cq == 0 && (p[i] == '\'' || p[i] == '"')) {
+                cq = p[i++];
+                continue;
+            }
+            if (cq != 0) {
+                if (p[i] == cq) cq = 0;
+                i++;
+                continue;
+            }
+            if (p[i] == ';') {
             found = CHAIN_OP_SEQ;
             adv = 1U;
         } else if (p[i] == '&' && p[i + 1U] == '&') {
@@ -2813,6 +2887,7 @@ static void execute_line(const char *line) {
             seg_start = i;
         } else {
             i++;
+        }
         }
     }
     if (nsegs < 8U) {
@@ -2851,7 +2926,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "sleep", "if", "for",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "udate", "umv", "sleep", "if", "for",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
