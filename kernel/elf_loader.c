@@ -187,7 +187,7 @@ size_t elf64_build_ring3_demo(uint8_t *out_buf, size_t cap) {
 
     kmemset(&ph, 0, sizeof(ph));
     ph.p_type   = PT_LOAD;
-    ph.p_flags  = 5U; /* PF_R | PF_X */
+    ph.p_flags  = 5U; /* 5U */
     ph.p_offset = payload_off;
     ph.p_vaddr  = load_addr;
     ph.p_paddr  = load_addr;
@@ -344,7 +344,7 @@ size_t elf64_build_ring3_fault(uint8_t *out_buf, size_t cap) {
 
     kmemset(&ph, 0, sizeof(ph));
     ph.p_type   = PT_LOAD;
-    ph.p_flags  = 5U; /* PF_R | PF_X */
+    ph.p_flags  = 5U; /* 5U */
     ph.p_offset = payload_off;
     ph.p_vaddr  = load_addr;
     ph.p_paddr  = load_addr;
@@ -473,7 +473,7 @@ size_t elf64_build_ring3_fsio(uint8_t *out_buf, size_t cap) {
 
     kmemset(&ph, 0, sizeof(ph));
     ph.p_type   = PT_LOAD;
-    ph.p_flags  = 5U; /* PF_R | PF_X */
+    ph.p_flags  = 5U; /* 5U */
     ph.p_offset = payload_off;
     ph.p_vaddr  = load_addr;
     ph.p_paddr  = load_addr;
@@ -849,5 +849,216 @@ size_t elf64_build_ring3_pipe(uint8_t *out_buf, size_t cap) {
     kmemcpy(out_buf + sizeof(eh), &ph, sizeof(ph));
     kmemcpy(out_buf + payload_off, code, sizeof(code));
     kmemcpy(out_buf + payload_off + sizeof(code), msg, sizeof(msg));
+    return total;
+}
+
+bool elf64_setup_user_argv(uint8_t *stack_page_phys, uint64_t stack_page_vaddr,
+                           int argc, const char *const *argv,
+                           uint64_t *out_rsp, uint64_t *out_argv_vaddr) {
+    size_t sp_off = PMM_PAGE_SIZE;
+    uint64_t ptrs[9];
+    int count;
+    int i;
+
+    if (!stack_page_phys || !out_rsp || !out_argv_vaddr || argc < 0) {
+        return false;
+    }
+    count = (argc > 8) ? 8 : argc;
+    for (i = count - 1; i >= 0; i--) {
+        const char *str = (argv && argv[i]) ? argv[i] : "";
+        size_t len = kstrlen(str);
+        if (len > 95U) {
+            len = 95U;
+        }
+        if (sp_off < len + 1U + 128U) {
+            return false;
+        }
+        sp_off -= (len + 1U);
+        kmemcpy(stack_page_phys + sp_off, str, len);
+        stack_page_phys[sp_off + len] = '\0';
+        ptrs[i] = stack_page_vaddr + (uint64_t)sp_off;
+    }
+    ptrs[count] = 0ULL;
+
+    /* Align down to 8 bytes for argv pointer array */
+    sp_off &= ~(size_t)7U;
+    {
+        size_t arr_bytes = (size_t)(count + 1) * sizeof(uint64_t);
+        if (sp_off < arr_bytes + 64U) {
+            return false;
+        }
+        sp_off -= arr_bytes;
+        kmemcpy(stack_page_phys + sp_off, ptrs, arr_bytes);
+        *out_argv_vaddr = stack_page_vaddr + (uint64_t)sp_off;
+    }
+
+    /* 16-byte align final RSP strictly below argv array */
+    sp_off = (sp_off - 16U) & ~(size_t)15U;
+    if (sp_off < 16U) {
+        return false;
+    }
+    *out_rsp = stack_page_vaddr + (uint64_t)sp_off;
+    return true;
+}
+
+/* Ring-3 ELF64 'args' binary:
+ *   Reads argc (RDI) and argv (RSI) passed via x86_64 SysV ABI on user stack.
+ *   If argc >= 2: prints argv[1] + "\n" via SYS_PRINT (5).
+ *   Exits via SYS_EXIT (6) with code = argc.
+ */
+size_t elf64_build_ring3_args(uint8_t *out_buf, size_t cap) {
+    elf64_ehdr_t eh;
+    elf64_phdr_t ph;
+    uint64_t load_addr = VMM_USER_VADDR;
+    uint64_t nl_vaddr  = load_addr + 96U;
+    uint8_t code[96];
+    uint8_t rodata[16];
+    size_t pos = 0U;
+    size_t payload_off = sizeof(elf64_ehdr_t) + sizeof(elf64_phdr_t);
+    size_t total = payload_off + sizeof(code) + sizeof(rodata);
+    size_t jge_patch;
+
+    if (!out_buf || cap < total) {
+        return 0U;
+    }
+    kmemset(code, 0x90, sizeof(code));
+    kmemset(rodata, 0, sizeof(rodata));
+    rodata[0] = '\n';
+    rodata[1] = '\0';
+
+    /* mov %rdi, %r12  (save argc) */
+    code[pos++] = 0x49U; code[pos++] = 0x89U; code[pos++] = 0xFCU;
+    /* cmp $2, %r12 */
+    code[pos++] = 0x49U; code[pos++] = 0x83U; code[pos++] = 0xFCU; code[pos++] = 0x02U;
+    /* jl .exit */
+    code[pos++] = 0x7CU;
+    jge_patch = pos++;
+
+    /* mov 8(%rsi), %rdi  (argv[1]) */
+    code[pos++] = 0x48U; code[pos++] = 0x8BU; code[pos++] = 0x7EU; code[pos++] = 0x08U;
+    /* mov $5, %eax ; int $0x80 (SYS_PRINT argv[1]) */
+    code[pos++] = 0xB8U; code[pos++] = 0x05U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* movabs $nl_vaddr, %rdi ; mov $5, %eax ; int $0x80 (SYS_PRINT "\n") */
+    code[pos++] = 0x48U; code[pos++] = 0xBFU;
+    kmemcpy(&code[pos], &nl_vaddr, 8U); pos += 8U;
+    code[pos++] = 0xB8U; code[pos++] = 0x05U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* .exit: patch jl offset */
+    code[jge_patch] = (uint8_t)(pos - (jge_patch + 1U));
+    /* mov %r12, %rdi ; mov $6, %eax ; int $0x80 (SYS_EXIT argc) */
+    code[pos++] = 0x4CU; code[pos++] = 0x89U; code[pos++] = 0xE7U;
+    code[pos++] = 0xB8U; code[pos++] = 0x06U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+    code[pos++] = 0xEBU; code[pos++] = 0xFEU;
+
+    kmemset(&eh, 0, sizeof(eh));
+    eh.e_ident[0] = 0x7FU; eh.e_ident[1] = 'E'; eh.e_ident[2] = 'L'; eh.e_ident[3] = 'F';
+    eh.e_ident[4] = ELF_CLASS_64; eh.e_ident[5] = ELF_DATA_LE; eh.e_ident[6] = 1U;
+    eh.e_type = ET_EXEC; eh.e_machine = EM_X86_64; eh.e_version = 1U;
+    eh.e_entry = load_addr; eh.e_phoff = sizeof(elf64_ehdr_t);
+    eh.e_ehsize = (uint16_t)sizeof(elf64_ehdr_t);
+    eh.e_phentsize = (uint16_t)sizeof(elf64_phdr_t);
+    eh.e_phnum = 1U;
+
+    kmemset(&ph, 0, sizeof(ph));
+    ph.p_type = PT_LOAD; ph.p_flags = 5U;
+    ph.p_offset = payload_off; ph.p_vaddr = load_addr; ph.p_paddr = load_addr;
+    ph.p_filesz = sizeof(code) + sizeof(rodata); ph.p_memsz = sizeof(code) + sizeof(rodata);
+    ph.p_align = 0x1000U;
+
+    kmemcpy(out_buf, &eh, sizeof(eh));
+    kmemcpy(out_buf + sizeof(eh), &ph, sizeof(ph));
+    kmemcpy(out_buf + payload_off, code, sizeof(code));
+    kmemcpy(out_buf + payload_off + sizeof(code), rodata, sizeof(rodata));
+    return total;
+}
+
+/* Ring-3 ELF64 'sleep' binary:
+ *   Measures SYS_UPTIME before & after SYS_SLEEP(50ms), prints wake message,
+ *   and exits with code=55 if elapsed >= 30ms (else 0).
+ */
+size_t elf64_build_ring3_sleep(uint8_t *out_buf, size_t cap) {
+    elf64_ehdr_t eh;
+    elf64_phdr_t ph;
+    uint64_t load_addr = VMM_USER_VADDR;
+    uint64_t msg_vaddr = load_addr + 112U;
+    static const char msg[] = "[ring3-sleep] woke up after SYS_SLEEP!\n";
+    uint8_t code[112];
+    uint8_t rodata[48];
+    size_t pos = 0U;
+    size_t payload_off = sizeof(elf64_ehdr_t) + sizeof(elf64_phdr_t);
+    size_t total = payload_off + sizeof(code) + sizeof(rodata);
+    size_t jl_patch;
+    size_t jmp_patch;
+
+    if (!out_buf || cap < total) {
+        return 0U;
+    }
+    kmemset(code, 0x90, sizeof(code));
+    kmemset(rodata, 0, sizeof(rodata));
+    kmemcpy(rodata, msg, sizeof(msg));
+
+    /* 1. t0 = SYS_UPTIME (1) -> %r12 */
+    code[pos++] = 0xB8U; code[pos++] = 0x01U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+    code[pos++] = 0x49U; code[pos++] = 0x89U; code[pos++] = 0xC4U; /* mov %rax, %r12 */
+
+    /* 2. SYS_SLEEP (13, 50ms) */
+    code[pos++] = 0xB8U; code[pos++] = 0x0DU; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xBFU; code[pos++] = 0x32U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 3. t1 = SYS_UPTIME (1); %r13 = t1 - t0 */
+    code[pos++] = 0xB8U; code[pos++] = 0x01U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+    code[pos++] = 0x4CU; code[pos++] = 0x29U; code[pos++] = 0xE0U; /* sub %r12, %rax */
+    code[pos++] = 0x49U; code[pos++] = 0x89U; code[pos++] = 0xC5U; /* mov %rax, %r13 */
+
+    /* 4. SYS_PRINT(msg) */
+    code[pos++] = 0x48U; code[pos++] = 0xBFU;
+    kmemcpy(&code[pos], &msg_vaddr, 8U); pos += 8U;
+    code[pos++] = 0xB8U; code[pos++] = 0x05U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+
+    /* 5. cmp $30, %r13 ; jl .fail ; mov $55, %edi ; jmp .exit */
+    code[pos++] = 0x49U; code[pos++] = 0x83U; code[pos++] = 0xFDU; code[pos++] = 0x1EU;
+    code[pos++] = 0x7CU;
+    jl_patch = pos++;
+    code[pos++] = 0xBFU; code[pos++] = 0x37U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xEBU;
+    jmp_patch = pos++;
+
+    /* .fail: xor %edi, %edi */
+    code[jl_patch] = (uint8_t)(pos - (jl_patch + 1U));
+    code[pos++] = 0x31U; code[pos++] = 0xFFU;
+
+    /* .exit: SYS_EXIT(%edi) */
+    code[jmp_patch] = (uint8_t)(pos - (jmp_patch + 1U));
+    code[pos++] = 0xB8U; code[pos++] = 0x06U; code[pos++] = 0x00U; code[pos++] = 0x00U; code[pos++] = 0x00U;
+    code[pos++] = 0xCDU; code[pos++] = 0x80U;
+    code[pos++] = 0xEBU; code[pos++] = 0xFEU;
+
+    kmemset(&eh, 0, sizeof(eh));
+    eh.e_ident[0] = 0x7FU; eh.e_ident[1] = 'E'; eh.e_ident[2] = 'L'; eh.e_ident[3] = 'F';
+    eh.e_ident[4] = ELF_CLASS_64; eh.e_ident[5] = ELF_DATA_LE; eh.e_ident[6] = 1U;
+    eh.e_type = ET_EXEC; eh.e_machine = EM_X86_64; eh.e_version = 1U;
+    eh.e_entry = load_addr; eh.e_phoff = sizeof(elf64_ehdr_t);
+    eh.e_ehsize = (uint16_t)sizeof(elf64_ehdr_t);
+    eh.e_phentsize = (uint16_t)sizeof(elf64_phdr_t);
+    eh.e_phnum = 1U;
+
+    kmemset(&ph, 0, sizeof(ph));
+    ph.p_type = PT_LOAD; ph.p_flags = 5U;
+    ph.p_offset = payload_off; ph.p_vaddr = load_addr; ph.p_paddr = load_addr;
+    ph.p_filesz = sizeof(code) + sizeof(rodata); ph.p_memsz = sizeof(code) + sizeof(rodata);
+    ph.p_align = 0x1000U;
+
+    kmemcpy(out_buf, &eh, sizeof(eh));
+    kmemcpy(out_buf + sizeof(eh), &ph, sizeof(ph));
+    kmemcpy(out_buf + payload_off, code, sizeof(code));
+    kmemcpy(out_buf + payload_off + sizeof(code), rodata, sizeof(rodata));
     return total;
 }

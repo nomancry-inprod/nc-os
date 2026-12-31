@@ -2,7 +2,7 @@
 
 Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict ISO C99 + x86_64 GAS Assembly**, with zero external libraries (`-ffreestanding -nostdlib`, zero libc, zero FPU/SSE in kernel mode) and verified end-to-end on QEMU x86_64.
 
-## Architecture (`v0.15.0`)
+## Architecture (`v0.16.0`)
 
 - **Boot & CPU (`arch/x86_64/`)**: Multiboot1 bootstrap → 4-level paging → 64-bit Long Mode, 64-bit GDT (Ring-0 + Ring-3 segments) + 16-byte TSS, 64-bit IDT + remapped 8259A PIC, 100 Hz 8254 PIT timer, PS/2 Keyboard (IRQ1), CMOS RTC UTC clock, and `int 0x80` software-interrupt syscall gate (DPL=3).
 - **Memory (`mm/`)**:
@@ -12,7 +12,7 @@ Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict 
 - **Preemptive Scheduler & IPC (`sched/`, `kernel/ipc.c`)**:
   - True hardware PIT IRQ0 preemptive context switching across **both Ring-0 and concurrent Ring-3 processes** (`ctx_switch` preserving callee-saved GPRs + `RFLAGS`, per-task `CR3` and dedicated `TSS.rsp0` IRQ stacks, verified via `ring3 mp`), priority task table, `sched_sleep_ms`, and kernel IPC mailbox bus.
 - **Ring-3 Userland & ELF64 Loader (`kernel/elf_loader.c`, `arch/x86_64/usermode.S`)**:
-  - Strict ELF64 validator/loader supporting `0x40000000` isolated `CR3` execution in hardware `CPL=3` via `iretq`, hardware `#PF`/`#GP`/`#UD`/`#DE` Ring-3 fault containment (`ring3 fault` kills offending user process safely without panicking the kernel), and `int 0x80` syscalls with user-pointer bounds validation (`SYS_UPTIME`, `SYS_GETPID`, `SYS_ACTIVE_TASKS`, `SYS_AI_REMEMBER`, `SYS_PRINT`, `SYS_EXIT`, plus POSIX-like `SYS_OPEN`, `SYS_READ`, `SYS_WRITE`, `SYS_CLOSE` backed by `kernel/fd.c` across RamFS/NCFS/stdout, `SYS_BRK` demand-paged heap via `ring3 brk`, and `SYS_PIPE` kernel anonymous pipes via `ring3 pipe`).
+  - Strict ELF64 validator/loader supporting `0x40000000` isolated `CR3` execution in hardware `CPL=3` via `iretq`, hardware `#PF`/`#GP`/`#UD`/`#DE` Ring-3 fault containment (`ring3 fault` kills offending user process safely without panicking the kernel), and `int 0x80` syscalls with user-pointer bounds validation (`SYS_UPTIME`, `SYS_GETPID`, `SYS_ACTIVE_TASKS`, `SYS_AI_REMEMBER`, `SYS_PRINT`, `SYS_EXIT`, plus POSIX-like `SYS_OPEN`, `SYS_READ`, `SYS_WRITE`, `SYS_CLOSE` backed by `kernel/fd.c` across RamFS/NCFS/stdout, `SYS_BRK` demand-paged heap via `ring3 brk`, `SYS_PIPE` kernel anonymous pipes via `ring3 pipe`, `SYS_SLEEP`/`SYS_WAIT` via `ring3 sleep`, and x86_64 SysV `argc`/`argv` user-stack ABI via `ring3 args` / `exec <bin> [args...]`).
   - Install and run standalone Ring-3 ELF64 binaries directly from persistent NCFS disk (`mkbin <hello|probe|fsio|fault> <file>`, `exec <file>`).
 - **Storage & Filesystems (`drivers/pci.c`, `drivers/virtio_blk.c`, `fs/`)**:
   - PCI Bus 0 enumerator + Legacy VirtIO-Blk driver (`0x1AF4:0x1001`).
@@ -28,7 +28,7 @@ Bare-metal **x86_64 AI Operating System Kernel** built from scratch in **Strict 
   - Persistent Q16.16 Associative Vector Memory / In-Kernel RAG (`ai remember` / `ai recall`, auto-persisted with CRC32 to sectors `32..36` and auto-loaded on boot).
   - Closed-loop EWMA reflex watchdog (`ai reflex`, `ai agent`, `ai agent audit`).
 - **AI-Native Interactive Shell (`shell/shell.c`)**:
-  - Dynamic `cwd`-aware prompt (`nc-os:/path> `), shell script runner (`sh <script>`) with automatic `/mnt/ncfs/rc.sh` boot script execution, Unix shell pipelines (`cmd1 | cmd2`) and output redirection (`>`, `>>`) via kernel console capture, `cp`/`mv`/`echo`/`grep`/`wc`, automatic natural-language query router (`? <query>` or direct multi-word sentences), command history (`history`, `!!`, `!N`, Up/Down arrows), `TAB` command completion, and built-in `selftest`.
+  - Dynamic `cwd`-aware prompt (`nc-os:/path> `), shell script runner (`sh <script>`) with automatic `/mnt/ncfs/rc.sh` boot script execution, environment variables (`env`, `export`, `unset`, `$VAR` expansion), background Ring-3 jobs (`&`, `jobs`, `wait <pid>`), Unix shell pipelines (`cmd1 | cmd2`) and output redirection (`>`, `>>`) via kernel console capture, `cp`/`mv`/`echo`/`grep`/`wc`, automatic natural-language query router (`? <query>` or direct multi-word sentences), command history (`history`, `!!`, `!N`, Up/Down arrows), `TAB` command completion, and built-in `selftest`.
 
 ## Disk Layout (VirtIO-Blk)
 

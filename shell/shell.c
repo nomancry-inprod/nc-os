@@ -116,6 +116,280 @@ static bool        g_stdin_active = false;
 static char        g_pipe_buf[2048];
 static char        g_redir_buf[2048];
 
+#define ENV_MAX_VARS 16U
+#define ENV_KEY_MAX  24U
+#define ENV_VAL_MAX  64U
+
+typedef struct {
+    bool used;
+    char key[ENV_KEY_MAX];
+    char val[ENV_VAL_MAX];
+} env_var_t;
+
+static env_var_t g_env[ENV_MAX_VARS];
+
+static bool env_set(const char *key, const char *val) {
+    size_t i;
+    int free_slot = -1;
+    if (!key || key[0] == '\0' || !val) {
+        return false;
+    }
+    for (i = 0U; i < ENV_MAX_VARS; i++) {
+        if (g_env[i].used && kstrcmp(g_env[i].key, key) == 0) {
+            kstrncpy(g_env[i].val, val, ENV_VAL_MAX);
+            return true;
+        }
+        if (!g_env[i].used && free_slot < 0) {
+            free_slot = (int)i;
+        }
+    }
+    if (free_slot < 0) {
+        return false;
+    }
+    g_env[free_slot].used = true;
+    kstrncpy(g_env[free_slot].key, key, ENV_KEY_MAX);
+    kstrncpy(g_env[free_slot].val, val, ENV_VAL_MAX);
+    return true;
+}
+
+static const char *env_get(const char *key) {
+    size_t i;
+    if (!key || key[0] == '\0') {
+        return NULL;
+    }
+    for (i = 0U; i < ENV_MAX_VARS; i++) {
+        if (g_env[i].used && kstrcmp(g_env[i].key, key) == 0) {
+            return g_env[i].val;
+        }
+    }
+    return NULL;
+}
+
+static bool env_unset(const char *key) {
+    size_t i;
+    for (i = 0U; i < ENV_MAX_VARS; i++) {
+        if (g_env[i].used && kstrcmp(g_env[i].key, key) == 0) {
+            g_env[i].used = false;
+            g_env[i].key[0] = '\0';
+            g_env[i].val[0] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+static void env_init_defaults(void) {
+    kmemset(g_env, 0, sizeof(g_env));
+    (void)env_set("OS", "NC-OS");
+    (void)env_set("ARCH", NCOS_ARCH);
+    (void)env_set("VERSION", NCOS_VERSION);
+    (void)env_set("HOME", "/home");
+    (void)env_set("PATH", "/mnt/ncfs:/bin");
+}
+
+static bool is_env_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static void expand_env_vars(const char *src, char *dst, size_t cap) {
+    size_t i = 0U;
+    size_t out = 0U;
+    if (!src || !dst || cap == 0U) {
+        return;
+    }
+    while (src[i] != '\0' && out + 1U < cap) {
+        if (src[i] == '$' && is_env_char(src[i + 1U])) {
+            char key[ENV_KEY_MAX];
+            size_t klen = 0U;
+            const char *val;
+            i++;
+            while (is_env_char(src[i]) && klen + 1U < sizeof(key)) {
+                key[klen++] = src[i++];
+            }
+            key[klen] = '\0';
+            val = env_get(key);
+            if (val) {
+                size_t j = 0U;
+                while (val[j] != '\0' && out + 1U < cap) {
+                    dst[out++] = val[j++];
+                }
+            }
+        } else {
+            dst[out++] = src[i++];
+        }
+    }
+    dst[out] = '\0';
+}
+
+#define SHELL_MAX_JOBS 8U
+
+typedef struct {
+    bool              used;
+    uint32_t          job_id;
+    uint32_t          pid;
+    char              name[SCHED_NAME_MAX];
+    volatile bool     done;
+    volatile int64_t  exit_code;
+    uint8_t           elf_buf[512];
+    size_t            elf_len;
+    int               argc;
+    char              argv_buf[4][32];
+} bg_job_t;
+
+static bg_job_t g_jobs[SHELL_MAX_JOBS];
+static uint32_t g_next_job_id = 1U;
+
+static void bg_ring3_job_task(void *arg) {
+    bg_job_t *job = (bg_job_t *)arg;
+    void *pages[VMM_MAX_BASE_PAGES];
+    vmm_space_t uspace;
+    uint64_t entry = 0U;
+    uint64_t user_rsp = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
+    uint64_t argv_vaddr = 0U;
+    const char *argv_ptrs[4];
+    size_t i;
+    int a;
+
+    for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+        pages[i] = pmm_alloc_page();
+    }
+    if (!elf64_load_into_pages(job->elf_buf, job->elf_len, pages, VMM_MAX_BASE_PAGES, &entry) ||
+        !vmm_create_user_space_pages(pages, VMM_MAX_BASE_PAGES, true, &uspace)) {
+        for (i = 0U; i < VMM_MAX_BASE_PAGES; i++) {
+            if (pages[i]) {
+                (void)pmm_free_page(pages[i]);
+            }
+        }
+        job->exit_code = -1;
+        job->done = true;
+        return;
+    }
+    for (a = 0; a < job->argc && a < 4; a++) {
+        argv_ptrs[a] = job->argv_buf[a];
+    }
+    if (job->argc > 0) {
+        (void)elf64_setup_user_argv((uint8_t *)pages[3], VMM_USER_VADDR + 0x3000ULL,
+                                    job->argc, argv_ptrs, &user_rsp, &argv_vaddr);
+    }
+    sched_set_current_vmm(&uspace);
+    job->exit_code = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(),
+                                         (uint64_t)job->argc, argv_vaddr);
+    sched_set_current_vmm(NULL);
+    vmm_destroy_user_space(&uspace);
+    job->done = true;
+}
+
+static void cmd_jobs(void) {
+    size_t i;
+    size_t count = 0U;
+    for (i = 0U; i < SHELL_MAX_JOBS; i++) {
+        if (g_jobs[i].used) {
+            kputs("[");
+            kprint_u64(g_jobs[i].job_id);
+            kputs("] pid=");
+            kprint_u64(g_jobs[i].pid);
+            if (g_jobs[i].done) {
+                kputs(" DONE(code=");
+                kprint_i64(g_jobs[i].exit_code);
+                kputs(") ");
+            } else {
+                kputs(" RUNNING ");
+            }
+            kputs(g_jobs[i].name);
+            kputs("\n");
+            count++;
+        }
+    }
+    if (count == 0U) {
+        kputs("[jobs] no background jobs\n");
+    }
+}
+
+static void cmd_wait(const char *args) {
+    char tok[24];
+    uint64_t pid = 0U;
+    size_t i;
+    next_token(args, tok, sizeof(tok));
+    if (!kparse_u64(tok, &pid) || pid == 0U) {
+        kputs("[error] usage: wait <pid>\n");
+        return;
+    }
+    if (!sched_wait_pid((uint32_t)pid, 5000U)) {
+        kputs("[error] wait: timeout or invalid pid\n");
+        return;
+    }
+    for (i = 0U; i < SHELL_MAX_JOBS; i++) {
+        if (g_jobs[i].used && g_jobs[i].pid == (uint32_t)pid) {
+            kputs("[wait] pid=");
+            kprint_u64(pid);
+            kputs(" finished code=");
+            kprint_i64(g_jobs[i].exit_code);
+            kputs("\n");
+            return;
+        }
+    }
+    kputs("[wait] pid=");
+    kprint_u64(pid);
+    kputs(" finished\n");
+}
+
+static void cmd_env(void) {
+    size_t i;
+    for (i = 0U; i < ENV_MAX_VARS; i++) {
+        if (g_env[i].used) {
+            kputs(g_env[i].key);
+            kputc('=');
+            kputs(g_env[i].val);
+            kputs("\n");
+        }
+    }
+}
+
+static void cmd_export(const char *args) {
+    char key[ENV_KEY_MAX];
+    size_t i = 0U;
+    if (!args || args[0] == '\0') {
+        cmd_env();
+        return;
+    }
+    while (args[i] != '\0' && args[i] != '=' && i + 1U < sizeof(key)) {
+        key[i] = args[i];
+        i++;
+    }
+    key[i] = '\0';
+    if (args[i] != '=' || key[0] == '\0') {
+        kputs("[error] usage: export KEY=VALUE\n");
+        return;
+    }
+    if (!env_set(key, args + i + 1U)) {
+        kputs("[error] env table full\n");
+        return;
+    }
+    kputs("[env] ");
+    kputs(key);
+    kputc('=');
+    kputs(args + i + 1U);
+    kputs("\n");
+}
+
+static void cmd_unset(const char *args) {
+    char key[ENV_KEY_MAX];
+    next_token(args, key, sizeof(key));
+    if (key[0] == '\0') {
+        kputs("[error] usage: unset KEY\n");
+        return;
+    }
+    if (env_unset(key)) {
+        kputs("[env] unset ");
+        kputs(key);
+        kputs("\n");
+    } else {
+        kputs("[error] env var not found: ");
+        kputs(key);
+        kputs("\n");
+    }
+}
+
 static void normalize_ramfs_path(const char *raw, char *out, size_t cap) {
     size_t len;
     if (!out || cap == 0U) {
@@ -316,10 +590,12 @@ static void cmd_help(void) {
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
     kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
-    kputs("  ring3 [hello|fsio|fault|brk|pipe|mp] - Run Ring-3 ELF64 (CR3/W^X/brk/pipe/mp)\n");
+    kputs("  env | export K=V | unset K - Shell environment variables ($VAR expansion)\n");
+    kputs("  jobs | wait <pid> | cmd &  - Background Ring-3 jobs & POSIX SYS_WAIT/SYS_SLEEP\n");
+    kputs("  ring3 [hello|fsio|fault|brk|pipe|args|sleep|mp] - Run Ring-3 ELF64\n");
     kputs("  preempt                    - Prove hardware IRQ0 preemption of non-yielding hog\n");
-    kputs("  mkbin <hello|probe|fsio|pipe|fault> <file> - Install Ring-3 ELF64 onto NCFS\n");
-    kputs("  exec <file>                - Load & run Ring-3 ELF64 from NCFS in isolated CR3\n");
+    kputs("  mkbin <hello|probe|fsio|pipe|args|sleep|fault> <file> - Install ELF64 to NCFS\n");
+    kputs("  exec <file> [args...] [&]  - Run Ring-3 ELF64 with argc/argv (optional bg '&')\n");
     kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
     kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
     kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
@@ -1095,8 +1371,12 @@ static void cmd_ring3(const char *args) {
         elf_len = elf64_build_ring3_brk(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(mode, "pipe") == 0) {
         elf_len = elf64_build_ring3_pipe(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(mode, "args") == 0) {
+        elf_len = elf64_build_ring3_args(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(mode, "sleep") == 0) {
+        elf_len = elf64_build_ring3_sleep(elf_buf, sizeof(elf_buf));
     } else {
-        kputs("[error] usage: ring3 [hello|fsio|fault|brk|pipe|mp]\n");
+        kputs("[error] usage: ring3 [hello|fsio|fault|brk|pipe|args|sleep|mp]\n");
         return;
     }
 
@@ -1111,9 +1391,22 @@ static void cmd_ring3(const char *args) {
     }
     ucr3 = uspace.cr3;
     fd_reset_table();
-    sched_set_current_vmm(&uspace);
-    rc = usermode_enter(user_entry, user_rsp, sched_current_umode_rsp_slot());
-    sched_set_current_vmm(NULL);
+    {
+        uint64_t rdi_argc = 0U;
+        uint64_t rsi_argv = 0U;
+        if (kstrcmp(mode, "args") == 0) {
+            const char *rest_arg = skip_spaces(args + kstrlen(mode));
+            const char *argv_demo[2];
+            argv_demo[0] = "args";
+            argv_demo[1] = (*rest_arg != '\0') ? rest_arg : "hello_argv_ring3";
+            rdi_argc = 2U;
+            (void)elf64_setup_user_argv((uint8_t *)(uintptr_t)(elf_user_arena_base() + 0x3000ULL),
+                                        VMM_USER_VADDR + 0x3000ULL, 2, argv_demo, &user_rsp, &rsi_argv);
+        }
+        sched_set_current_vmm(&uspace);
+        rc = usermode_enter_args(user_entry, user_rsp, sched_current_umode_rsp_slot(), rdi_argc, rsi_argv);
+        sched_set_current_vmm(NULL);
+    }
     demand_mapped = uspace.demand_pages;
     fd_reset_table();
     vmm_destroy_user_space(&uspace);
@@ -1143,6 +1436,10 @@ static void cmd_ring3(const char *args) {
         kputs(" (POSIX pipe IPC verified, pipes_open=");
         kprint_u64(fd_pipe_active_count());
         kputs(")");
+    } else if (kstrcmp(mode, "sleep") == 0 && rc == 55) {
+        kputs(" (POSIX SYS_SLEEP verified)");
+    } else if (kstrcmp(mode, "args") == 0 && rc == 2) {
+        kputs(" (Ring-3 argc/argv ABI verified)");
     }
     kputs("\n");
 }
@@ -1174,8 +1471,12 @@ static void cmd_mkbin(const char *args) {
         elf_len = elf64_build_ring3_fault(elf_buf, sizeof(elf_buf));
     } else if (kstrcmp(kind, "pipe") == 0) {
         elf_len = elf64_build_ring3_pipe(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(kind, "args") == 0) {
+        elf_len = elf64_build_ring3_args(elf_buf, sizeof(elf_buf));
+    } else if (kstrcmp(kind, "sleep") == 0) {
+        elf_len = elf64_build_ring3_sleep(elf_buf, sizeof(elf_buf));
     } else {
-        kputs("[error] unknown binary kind (use hello, probe, fsio, pipe, or fault)\n");
+        kputs("[error] unknown binary kind (use hello, probe, fsio, pipe, args, sleep, or fault)\n");
         return;
     }
     if (elf_len == 0U || !ncfs_write(fname, elf_buf, elf_len)) {
@@ -1193,19 +1494,33 @@ static void cmd_mkbin(const char *args) {
 
 static void cmd_exec(const char *args) {
     char fname[NCFS_NAME_MAX];
+    char arg_store[8][48];
+    const char *argv_ptrs[8];
+    int argc = 0;
+    const char *cur = args;
     uint8_t *elf_buf;
     size_t elf_len = 0U;
     uint64_t entry = 0U;
     vmm_space_t uspace;
     uint64_t ucr3;
     uint64_t user_rsp = (VMM_USER_VADDR + 16384ULL - 16ULL) & ~(uint64_t)0xFULL;
+    uint64_t argv_vaddr = 0U;
     int64_t rc;
 
-    next_token(args, fname, sizeof(fname));
-    if (fname[0] == '\0') {
-        kputs("[error] usage: exec <ncfs_filename>\n");
+    while (*cur != '\0' && argc < 8) {
+        size_t tlen = next_token(cur, arg_store[argc], sizeof(arg_store[argc]));
+        if (tlen == 0U) {
+            break;
+        }
+        argv_ptrs[argc] = arg_store[argc];
+        argc++;
+        cur = skip_spaces(cur + tlen);
+    }
+    if (argc == 0) {
+        kputs("[error] usage: exec <ncfs_filename> [args...]\n");
         return;
     }
+    kstrncpy(fname, arg_store[0], sizeof(fname));
     if (!ncfs_is_mounted()) {
         kputs("[error] NCFS not mounted\n");
         return;
@@ -1236,9 +1551,11 @@ static void cmd_exec(const char *args) {
         return;
     }
     ucr3 = uspace.cr3;
+    (void)elf64_setup_user_argv((uint8_t *)(uintptr_t)(elf_user_arena_base() + 0x3000ULL),
+                                VMM_USER_VADDR + 0x3000ULL, argc, argv_ptrs, &user_rsp, &argv_vaddr);
     fd_reset_table();
     sched_set_current_vmm(&uspace);
-    rc = usermode_enter(entry, user_rsp, sched_current_umode_rsp_slot());
+    rc = usermode_enter_args(entry, user_rsp, sched_current_umode_rsp_slot(), (uint64_t)argc, argv_vaddr);
     sched_set_current_vmm(NULL);
     fd_reset_table();
     vmm_destroy_user_space(&uspace);
@@ -1734,6 +2051,16 @@ static void execute_single_cmd(const char *line) {
         cmd_wc(p);
     } else if (kstrcmp(cmd, "sh") == 0) {
         cmd_sh(p);
+    } else if (kstrcmp(cmd, "env") == 0) {
+        cmd_env();
+    } else if (kstrcmp(cmd, "export") == 0) {
+        cmd_export(p);
+    } else if (kstrcmp(cmd, "unset") == 0) {
+        cmd_unset(p);
+    } else if (kstrcmp(cmd, "jobs") == 0) {
+        cmd_jobs();
+    } else if (kstrcmp(cmd, "wait") == 0) {
+        cmd_wait(p);
     } else if (kstrcmp(cmd, "echo") == 0) {
         kputs(p);
         kputs("\n");
@@ -1928,14 +2255,99 @@ static void write_redirect_output(const char *raw_target, bool append, const cha
     }
 }
 
+static void launch_bg_job(const char *cmd_str) {
+    char cmd[24];
+    size_t clen = next_token(cmd_str, cmd, sizeof(cmd));
+    const char *rest = skip_spaces(cmd_str + clen);
+    int slot = -1;
+    size_t i;
+    int pid;
+
+    for (i = 0U; i < SHELL_MAX_JOBS; i++) {
+        if (!g_jobs[i].used || g_jobs[i].done) {
+            slot = (int)i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        kputs("[error] bg job table full\n");
+        return;
+    }
+    kmemset(&g_jobs[slot], 0, sizeof(bg_job_t));
+
+    if (kstrcmp(cmd, "ring3") == 0) {
+        char mode[16];
+        size_t mlen = next_token(rest, mode, sizeof(mode));
+        const char *extra = skip_spaces(rest + mlen);
+        if (kstrcmp(mode, "sleep") == 0) {
+            g_jobs[slot].elf_len = elf64_build_ring3_sleep(g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf));
+            kstrncpy(g_jobs[slot].name, "r3_sleep", SCHED_NAME_MAX);
+        } else if (kstrcmp(mode, "args") == 0) {
+            g_jobs[slot].elf_len = elf64_build_ring3_args(g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf));
+            kstrncpy(g_jobs[slot].name, "r3_args", SCHED_NAME_MAX);
+            g_jobs[slot].argc = 2;
+            kstrncpy(g_jobs[slot].argv_buf[0], "args", 32U);
+            kstrncpy(g_jobs[slot].argv_buf[1], (*extra != '\0') ? extra : "bg_arg", 32U);
+        } else if (kstrcmp(mode, "hello") == 0 || mode[0] == '\0') {
+            g_jobs[slot].elf_len = elf64_build_ring3_demo(g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf));
+            kstrncpy(g_jobs[slot].name, "r3_hello", SCHED_NAME_MAX);
+        } else {
+            kputs("[error] bg '&' supports: ring3 <hello|sleep|args> & or exec <file> [args] &\n");
+            return;
+        }
+    } else if (kstrcmp(cmd, "exec") == 0) {
+        const char *cur = rest;
+        int argc = 0;
+        size_t flen = 0U;
+        while (*cur != '\0' && argc < 4) {
+            size_t tlen = next_token(cur, g_jobs[slot].argv_buf[argc], 32U);
+            if (tlen == 0U) {
+                break;
+            }
+            argc++;
+            cur = skip_spaces(cur + tlen);
+        }
+        if (argc == 0 || !ncfs_is_mounted() ||
+            !ncfs_read(g_jobs[slot].argv_buf[0], g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf), &flen)) {
+            kputs("[error] bg exec: NCFS binary not found\n");
+            return;
+        }
+        g_jobs[slot].elf_len = flen;
+        g_jobs[slot].argc = argc;
+        kstrncpy(g_jobs[slot].name, g_jobs[slot].argv_buf[0], SCHED_NAME_MAX);
+    } else {
+        kputs("[error] bg '&' supports: ring3 <hello|sleep|args> & or exec <file> [args] &\n");
+        return;
+    }
+
+    g_jobs[slot].used = true;
+    g_jobs[slot].job_id = g_next_job_id++;
+    pid = sched_spawn(g_jobs[slot].name, bg_ring3_job_task, &g_jobs[slot], 5U);
+    if (pid < 0) {
+        g_jobs[slot].used = false;
+        kputs("[error] failed to spawn background job\n");
+        return;
+    }
+    g_jobs[slot].pid = (uint32_t)pid;
+    kputs("[job ");
+    kprint_u64(g_jobs[slot].job_id);
+    kputs("] started pid=");
+    kprint_u64(g_jobs[slot].pid);
+    kputs(" (");
+    kputs(g_jobs[slot].name);
+    kputs(")\n");
+}
+
 static void execute_line(const char *line) {
     const char *p = skip_spaces(line);
+    char expanded[SHELL_LINE_MAX];
     char work[SHELL_LINE_MAX];
     char redir_target[RAMFS_MAX_PATH];
     bool has_redir = false;
     bool redir_append = false;
     char *pipe_pos = NULL;
     size_t i;
+    size_t wlen;
 
     if (*p == '\0') {
         return;
@@ -1945,7 +2357,21 @@ static void execute_line(const char *line) {
         return;
     }
 
-    kstrncpy(work, p, sizeof(work));
+    expand_env_vars(p, expanded, sizeof(expanded));
+    kstrncpy(work, skip_spaces(expanded), sizeof(work));
+    trim_trailing_spaces(work);
+    wlen = kstrlen(work);
+    if (wlen == 0U) {
+        return;
+    }
+
+    /* Background job launch via trailing '&' */
+    if (work[wlen - 1U] == '&') {
+        work[wlen - 1U] = '\0';
+        trim_trailing_spaces(work);
+        launch_bg_job(work);
+        return;
+    }
     redir_target[0] = '\0';
 
     /* Find output redirection (> or >>) */
@@ -2043,7 +2469,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
@@ -2069,6 +2495,8 @@ void shell_run(void) {
     char line[SHELL_LINE_MAX];
     size_t len;
 
+    env_init_defaults();
+    kmemset(g_jobs, 0, sizeof(g_jobs));
     if (ncfs_is_mounted()) {
         char rc_buf[RAMFS_MAX_CONTENT];
         size_t rc_len = 0U;

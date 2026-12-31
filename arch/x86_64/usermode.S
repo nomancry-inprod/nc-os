@@ -1,5 +1,7 @@
 /* NC-OS x86_64 Re-entrant Ring-3 User-Mode Entry & Clean Kernel Return
  * int64_t usermode_enter(uint64_t entry_rip, uint64_t user_rsp, uint64_t *saved_rsp_slot);
+ * int64_t usermode_enter_args(uint64_t entry_rip, uint64_t user_rsp, uint64_t *saved_rsp_slot,
+ *                             uint64_t user_rdi, uint64_t user_rsi);
  * void    usermode_exit_to_kernel(int64_t exit_code, uint64_t saved_rsp);
  */
 .code64
@@ -7,6 +9,13 @@
 .global usermode_enter
 .type usermode_enter, @function
 usermode_enter:
+    xorq %rcx, %rcx
+    xorq %r8, %r8
+    /* fall through into usermode_enter_args */
+
+.global usermode_enter_args
+.type usermode_enter_args, @function
+usermode_enter_args:
     pushq %rbp
     pushq %rbx
     pushq %r12
@@ -29,6 +38,10 @@ usermode_enter:
     pushq $0x202         /* RFLAGS with interrupts enabled */
     pushq $0x23          /* Ring-3 Code (0x20 | 3) */
     pushq %rdi           /* entry_rip */
+
+    /* Pass argc (RDI) and argv (RSI) into Ring-3 entry */
+    movq %rcx, %rdi
+    movq %r8, %rsi
     iretq
 
 .global usermode_exit_to_kernel

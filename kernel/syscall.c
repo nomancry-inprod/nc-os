@@ -78,6 +78,16 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
                 return SYS_EFAULT;
             }
             return (uint64_t)fd_pipe((int32_t *)(uintptr_t)arg0);
+        case SYS_SLEEP: {
+            uint64_t ms = arg0;
+            if (ms > 5000U) {
+                ms = 5000U;
+            }
+            sched_sleep_ms(ms);
+            return 0U;
+        }
+        case SYS_WAIT:
+            return sched_wait_pid((uint32_t)arg0, 5000U) ? 0U : (uint64_t)(int64_t)-1;
         default:
             return UINT64_MAX;
     }

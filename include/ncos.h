@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.15.0"
+#define NCOS_VERSION "0.16.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -212,6 +212,8 @@ int      sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t 
 bool     sched_kill(uint32_t pid);
 void     sched_yield(void);
 void     sched_sleep_ms(uint64_t ms);
+bool     sched_is_alive(uint32_t pid);
+bool     sched_wait_pid(uint32_t pid, uint64_t timeout_ms);
 void     sched_on_pit_tick(void);
 void     sched_task_exit(void);
 uint32_t sched_current_pid(void);
@@ -413,6 +415,8 @@ bool   ai_mem_load_disk(void);
 #define SYS_CLOSE        10U
 #define SYS_BRK          11U
 #define SYS_PIPE         12U
+#define SYS_SLEEP        13U
+#define SYS_WAIT         14U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U
@@ -450,12 +454,19 @@ size_t   elf64_build_ring3_fsio(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_brk(uint8_t *out_buf, size_t cap);
 size_t   elf64_build_ring3_spin(uint8_t *out_buf, size_t cap, uint32_t exit_code);
 size_t   elf64_build_ring3_pipe(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_args(uint8_t *out_buf, size_t cap);
+size_t   elf64_build_ring3_sleep(uint8_t *out_buf, size_t cap);
+bool     elf64_setup_user_argv(uint8_t *stack_page_phys, uint64_t stack_page_vaddr,
+                               int argc, const char *const *argv,
+                               uint64_t *out_rsp, uint64_t *out_argv_vaddr);
 
 #ifndef NCOS_HOST_TEST
 void     gdt_tss_init(void);
 uint64_t tss_default_rsp0(void);
 void     tss_set_rsp0(uint64_t rsp0);
 int64_t  usermode_enter(uint64_t entry_rip, uint64_t user_rsp, uint64_t *saved_rsp_slot);
+int64_t  usermode_enter_args(uint64_t entry_rip, uint64_t user_rsp, uint64_t *saved_rsp_slot,
+                             uint64_t user_rdi, uint64_t user_rsi);
 void     usermode_exit_to_kernel(int64_t exit_code, uint64_t saved_rsp);
 
 /* ---- VirtIO-Net PCI Driver (drivers/virtio_net.c) ---- */

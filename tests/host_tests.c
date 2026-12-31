@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.15.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.16.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.15.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.16.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.15.0") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.16.0") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -636,6 +636,35 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("DELETE /status HTTP/1.0\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "405 Method Not Allowed") != NULL);
+    }
+
+    /* 8. Ring-3 User Stack argc/argv ABI & args/sleep ELF64 builders */
+    {
+        uint8_t stack_page[PMM_PAGE_SIZE];
+        const char *argv_in[2] = { "args.elf", "hello_argv" };
+        uint64_t rsp = 0U;
+        uint64_t argv_va = 0U;
+        uint64_t ptr0 = 0U;
+        uint64_t ptr1 = 0U;
+        uint64_t ptr2 = 1U;
+        uint64_t base_va = VMM_USER_VADDR + 0x3000ULL;
+
+        kmemset(stack_page, 0, sizeof(stack_page));
+        assert(!elf64_setup_user_argv(NULL, base_va, 2, argv_in, &rsp, &argv_va));
+        assert(!elf64_setup_user_argv(stack_page, base_va, -1, argv_in, &rsp, &argv_va));
+        assert(elf64_setup_user_argv(stack_page, base_va, 2, argv_in, &rsp, &argv_va));
+        assert((rsp & 0xFULL) == 0ULL && rsp < argv_va);
+        kmemcpy(&ptr0, stack_page + (argv_va - base_va), 8U);
+        kmemcpy(&ptr1, stack_page + (argv_va - base_va) + 8U, 8U);
+        kmemcpy(&ptr2, stack_page + (argv_va - base_va) + 16U, 8U);
+        assert(kstrcmp((const char *)(stack_page + (ptr0 - base_va)), "args.elf") == 0);
+        assert(kstrcmp((const char *)(stack_page + (ptr1 - base_va)), "hello_argv") == 0);
+        assert(ptr2 == 0ULL);
+
+        elen = elf64_build_ring3_args(elf, sizeof(elf));
+        assert(elen > 150U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
+        elen = elf64_build_ring3_sleep(elf, sizeof(elf));
+        assert(elen > 180U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
     }
 }
 

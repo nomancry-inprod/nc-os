@@ -252,6 +252,34 @@ void sched_task_exit(void) {
     }
 }
 
+bool sched_is_alive(uint32_t pid) {
+    size_t i;
+    for (i = 0U; i < SCHED_MAX_TASKS; i++) {
+        if (g_tasks[i].pid == pid &&
+            (g_tasks[i].state == TASK_READY ||
+             g_tasks[i].state == TASK_RUNNING ||
+             g_tasks[i].state == TASK_SLEEPING)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sched_wait_pid(uint32_t pid, uint64_t timeout_ms) {
+    uint64_t start_ms;
+    if (pid == 0U || pid == sched_current_pid()) {
+        return false;
+    }
+    start_ms = pit_uptime_ms();
+    while (sched_is_alive(pid)) {
+        if (timeout_ms > 0U && (pit_uptime_ms() - start_ms) >= timeout_ms) {
+            return false;
+        }
+        sched_yield();
+    }
+    return true;
+}
+
 uint32_t sched_current_pid(void) {
     return g_tasks[g_current].pid;
 }
