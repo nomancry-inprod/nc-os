@@ -2926,7 +2926,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "udate", "umv", "sleep", "if", "for",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "udate", "umv", "ups", "uhead", "ucp", "sleep", "if", "for",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

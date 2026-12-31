@@ -12,6 +12,7 @@ extern void task_trampoline(void);
 
 typedef struct {
     uint32_t     pid;
+    uint32_t     ppid;
     char         name[SCHED_NAME_MAX];
     task_state_t state;
     uint64_t    *rsp;
@@ -43,6 +44,7 @@ static bool              g_sched_ready = false;
 void sched_init(void) {
     kmemset(g_tasks, 0, sizeof(g_tasks));
     g_tasks[0].pid        = 0U;
+    g_tasks[0].ppid       = 0U;
     kstrncpy(g_tasks[0].name, "kernel_shell", SCHED_NAME_MAX);
     g_tasks[0].state      = TASK_RUNNING;
     g_tasks[0].priority   = 10U;
@@ -82,6 +84,7 @@ int sched_spawn(const char *name, task_entry_fn entry, void *arg, uint32_t prior
 
     kmemset(&g_tasks[slot], 0, sizeof(ktask_t));
     g_tasks[slot].pid        = g_next_pid++;
+    g_tasks[slot].ppid       = g_tasks[g_current].pid;
     kstrncpy(g_tasks[slot].name, name, SCHED_NAME_MAX);
     g_tasks[slot].state      = TASK_READY;
     g_tasks[slot].priority   = priority;
@@ -406,6 +409,10 @@ uint32_t sched_current_pid(void) {
     return g_tasks[g_current].pid;
 }
 
+uint32_t sched_current_ppid(void) {
+    return g_tasks[g_current].ppid;
+}
+
 uint64_t sched_preempt_count(void) {
     return g_preempt_marks;
 }
@@ -427,6 +434,7 @@ size_t sched_list(task_info_t *out, size_t max_items) {
     for (i = 0; i < SCHED_MAX_TASKS && count < max_items; i++) {
         if (g_tasks[i].state != TASK_UNUSED) {
             out[count].pid       = g_tasks[i].pid;
+            out[count].ppid      = g_tasks[i].ppid;
             kstrncpy(out[count].name, g_tasks[i].name, SCHED_NAME_MAX);
             out[count].state     = g_tasks[i].state;
             out[count].switches  = g_tasks[i].switches;

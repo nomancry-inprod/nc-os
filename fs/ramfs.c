@@ -67,6 +67,9 @@ void ramfs_init(void) {
     ramfs_write("/bin/ummap.elf", (const char *)g_user_bin_ummap, g_user_bin_ummap_len, true);
     ramfs_write("/bin/udate.elf", (const char *)g_user_bin_udate, g_user_bin_udate_len, true);
     ramfs_write("/bin/umv.elf", (const char *)g_user_bin_umv, g_user_bin_umv_len, true);
+    ramfs_write("/bin/ups.elf", (const char *)g_user_bin_ups, g_user_bin_ups_len, true);
+    ramfs_write("/bin/uhead.elf", (const char *)g_user_bin_uhead, g_user_bin_uhead_len, true);
+    ramfs_write("/bin/ucp.elf", (const char *)g_user_bin_ucp, g_user_bin_ucp_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {

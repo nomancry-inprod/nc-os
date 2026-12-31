@@ -494,6 +494,34 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             }
             return 0U;
         }
+        case SYS_GETPPID:
+            return (uint64_t)sched_current_ppid();
+        case SYS_PS: {
+            size_t max_items = (size_t)arg1;
+            task_info_t klist[SCHED_MAX_TASKS];
+            ncos_proc_info_t *ulist = (ncos_proc_info_t *)(uintptr_t)arg0;
+            size_t n;
+            size_t i;
+            if (arg0 == 0U || max_items == 0U) {
+                return SYS_EFAULT;
+            }
+            if (max_items > SCHED_MAX_TASKS) {
+                max_items = SCHED_MAX_TASKS;
+            }
+            if (is_user && !vmm_is_user_range_space(cur_vmm, arg0, max_items * sizeof(ncos_proc_info_t), true)) {
+                return SYS_EFAULT;
+            }
+            n = sched_list(klist, max_items);
+            for (i = 0U; i < n; i++) {
+                ulist[i].pid      = klist[i].pid;
+                ulist[i].ppid     = klist[i].ppid;
+                ulist[i].state    = (uint32_t)klist[i].state;
+                ulist[i].priority = klist[i].priority;
+                ulist[i].switches = klist[i].switches;
+                kstrncpy(ulist[i].name, klist[i].name, sizeof(ulist[i].name));
+            }
+            return (uint64_t)n;
+        }
         default:
             return UINT64_MAX;
     }

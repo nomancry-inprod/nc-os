@@ -1,6 +1,7 @@
 #ifndef NCOS_USER_H
 #define NCOS_USER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -39,6 +40,17 @@
 #define SYS_MUNMAP       33U
 #define SYS_TIME         34U
 #define SYS_RENAME       35U
+#define SYS_GETPPID      36U
+#define SYS_PS           37U
+
+typedef struct {
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t state;
+    uint32_t priority;
+    uint64_t switches;
+    char     name[24];
+} ncos_proc_info_t;
 
 typedef struct {
     uint16_t year;
@@ -158,6 +170,12 @@ static inline int64_t  sys_time(ncos_time_t *out) {
 }
 static inline int64_t  sys_rename(const char *src, const char *dst) {
     return (int64_t)ncos_syscall2(SYS_RENAME, (uint64_t)(uintptr_t)src, (uint64_t)(uintptr_t)dst);
+}
+static inline uint64_t sys_getppid(void) {
+    return ncos_syscall0(SYS_GETPPID);
+}
+static inline int64_t  sys_ps(ncos_proc_info_t *out, size_t max_items) {
+    return (int64_t)ncos_syscall2(SYS_PS, (uint64_t)(uintptr_t)out, (uint64_t)max_items);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);

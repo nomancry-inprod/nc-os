@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.25.0"
+#define NCOS_VERSION "0.26.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -211,6 +211,7 @@ typedef void (*task_entry_fn)(void *arg);
 
 typedef struct {
     uint32_t     pid;
+    uint32_t     ppid;
     char         name[SCHED_NAME_MAX];
     task_state_t state;
     uint64_t     switches;
@@ -235,6 +236,7 @@ bool     sched_wait_pid(uint32_t pid, uint64_t timeout_ms);
 void     sched_on_pit_tick(void);
 void     sched_task_exit(void);
 uint32_t sched_current_pid(void);
+uint32_t sched_current_ppid(void);
 uint64_t sched_preempt_count(void);
 uint64_t     sched_preempt_switches(void);
 uint64_t     sched_ring3_preempt_switches(void);
@@ -270,7 +272,7 @@ bool ipc_recv(uint32_t dst_pid, ipc_msg_t *out);
 void ipc_get_stats(ipc_stats_t *out);
 
 /* ---- In-Memory Virtual Filesystem (fs/ramfs.c) ---- */
-#define RAMFS_MAX_FILES    40
+#define RAMFS_MAX_FILES    48
 #define RAMFS_MAX_PATH     48
 #define RAMFS_MAX_CONTENT  4096
 
@@ -456,6 +458,17 @@ bool   ai_mem_load_disk(void);
 #define SYS_MUNMAP       33U
 #define SYS_TIME         34U
 #define SYS_RENAME       35U
+#define SYS_GETPPID      36U
+#define SYS_PS           37U
+
+typedef struct {
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t state;
+    uint32_t priority;
+    uint64_t switches;
+    char     name[24];
+} ncos_proc_info_t;
 
 typedef struct {
     uint16_t year;
