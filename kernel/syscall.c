@@ -88,6 +88,51 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         }
         case SYS_WAIT:
             return sched_wait_pid((uint32_t)arg0, 5000U) ? 0U : (uint64_t)(int64_t)-1;
+        case SYS_IPC_SEND:
+            if (!check_user_cstr(cur_vmm, arg2, is_user, IPC_MSG_MAX)) {
+                return SYS_EFAULT;
+            }
+            return ipc_send(sched_current_pid(), (uint32_t)arg0, (uint32_t)arg1,
+                            (const char *)(uintptr_t)arg2) ? 1U : 0U;
+        case SYS_IPC_RECV: {
+            ipc_msg_t m;
+            size_t cap = (size_t)arg1;
+            if (cap == 0U || (is_user && !vmm_is_user_range_space(cur_vmm, arg0, cap, true))) {
+                return SYS_EFAULT;
+            }
+            if (!ipc_recv(sched_current_pid(), &m)) {
+                return (uint64_t)(int64_t)-1;
+            }
+            kstrncpy((char *)(uintptr_t)arg0, m.payload, cap);
+            return (uint64_t)kstrlen((const char *)(uintptr_t)arg0);
+        }
+        case SYS_AI_ASK: {
+            ai_infer_result_t res;
+            size_t cap = (size_t)arg2;
+            if (!check_user_cstr(cur_vmm, arg0, is_user, 128U) ||
+                cap == 0U || (is_user && !vmm_is_user_range_space(cur_vmm, arg1, cap, true))) {
+                return SYS_EFAULT;
+            }
+            if (!ai_classify((const char *)(uintptr_t)arg0, &res)) {
+                return (uint64_t)(int64_t)-1;
+            }
+            kstrncpy((char *)(uintptr_t)arg1, ai_intent_name(res.intent), cap);
+            return (uint64_t)(res.confidence_pct >= 0 ? res.confidence_pct : 0);
+        }
+        case SYS_AI_RECALL: {
+            ai_mem_hit_t hit;
+            size_t cap = (size_t)arg2;
+            if (!check_user_cstr(cur_vmm, arg0, is_user, 128U) ||
+                cap == 0U || (is_user && !vmm_is_user_range_space(cur_vmm, arg1, cap, true))) {
+                return SYS_EFAULT;
+            }
+            if (!ai_mem_recall((const char *)(uintptr_t)arg0, &hit)) {
+                ((char *)(uintptr_t)arg1)[0] = '\0';
+                return 0U;
+            }
+            kstrncpy((char *)(uintptr_t)arg1, hit.text, cap);
+            return (uint64_t)(hit.score_q16 > 0 ? hit.score_q16 : 1);
+        }
         default:
             return UINT64_MAX;
     }

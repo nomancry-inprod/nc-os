@@ -54,6 +54,7 @@ void ramfs_init(void) {
     ramfs_write("/etc/model.info", model_info, kstrlen(model_info), true);
     ramfs_write("/bin/sysinfo.elf", (const char *)g_user_bin_sysinfo, g_user_bin_sysinfo_len, true);
     ramfs_write("/bin/heapdemo.elf", (const char *)g_user_bin_heapdemo, g_user_bin_heapdemo_len, true);
+    ramfs_write("/bin/aiclient.elf", (const char *)g_user_bin_aiclient, g_user_bin_aiclient_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {

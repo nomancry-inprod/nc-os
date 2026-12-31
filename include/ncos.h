@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.17.0"
+#define NCOS_VERSION "0.18.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -417,6 +417,10 @@ bool   ai_mem_load_disk(void);
 #define SYS_PIPE         12U
 #define SYS_SLEEP        13U
 #define SYS_WAIT         14U
+#define SYS_IPC_SEND     15U
+#define SYS_IPC_RECV     16U
+#define SYS_AI_ASK       17U
+#define SYS_AI_RECALL    18U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U

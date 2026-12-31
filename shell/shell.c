@@ -1577,6 +1577,79 @@ static void cmd_exec(const char *args) {
     kputs("\n");
 }
 
+static bool vfs_exists_file(const char *path) {
+    const char *nname = NULL;
+    ramfs_stat_t st;
+    if (vfs_is_ncfs_path(path, &nname)) {
+        ncfs_stat_t nitems[NCFS_MAX_FILES];
+        size_t nn;
+        size_t i;
+        if (!ncfs_is_mounted()) {
+            return false;
+        }
+        nn = ncfs_list(nitems, NCFS_MAX_FILES);
+        for (i = 0U; i < nn; i++) {
+            if (kstrcmp(nitems[i].name, nname) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return ramfs_stat(path, &st) && !st.is_dir;
+}
+
+static bool resolve_cmd_in_path(const char *cmd, char *out_path, size_t cap) {
+    const char *path_env = env_get("PATH");
+    size_t i = 0U;
+    if (!cmd || cmd[0] == '\0' || !path_env) {
+        return false;
+    }
+    if (cmd[0] == '/') {
+        if (vfs_exists_file(cmd)) {
+            kstrncpy(out_path, cmd, cap);
+            return true;
+        }
+        return false;
+    }
+    while (path_env[i] != '\0') {
+        char dir[RAMFS_MAX_PATH];
+        char cand[RAMFS_MAX_PATH];
+        size_t dlen = 0U;
+        while (path_env[i] != '\0' && path_env[i] != ':' && dlen + 1U < sizeof(dir)) {
+            dir[dlen++] = path_env[i++];
+        }
+        dir[dlen] = '\0';
+        if (path_env[i] == ':') {
+            i++;
+        }
+        if (dlen == 0U) {
+            continue;
+        }
+        /* Try <dir>/<cmd> */
+        kstrncpy(cand, dir, sizeof(cand));
+        if (dlen + 1U < sizeof(cand)) {
+            cand[dlen] = '/';
+            kstrncpy(cand + dlen + 1U, cmd, sizeof(cand) - dlen - 1U);
+        }
+        if (vfs_exists_file(cand)) {
+            kstrncpy(out_path, cand, cap);
+            return true;
+        }
+        /* Try <dir>/<cmd>.elf */
+        {
+            size_t clen = kstrlen(cand);
+            if (clen + 4U < sizeof(cand)) {
+                kstrncpy(cand + clen, ".elf", sizeof(cand) - clen);
+                if (vfs_exists_file(cand)) {
+                    kstrncpy(out_path, cand, cap);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static void cmd_ai_xform(const char *sentence) {
     ai_xform_result_t xr;
     size_t d;
@@ -2213,12 +2286,25 @@ static void execute_single_cmd(const char *line) {
         }
     } else if (kstrcmp(cmd, "halt") == 0) {
         arch_shutdown_qemu(0U);
-    } else if (g_ai_auto_route && *p != '\0') {
-        cmd_ai_natural(skip_spaces(line));
     } else {
-        kputs("[error] unknown command: ");
-        kputs(cmd);
-        kputs(" (type 'help')\n");
+        char resolved[RAMFS_MAX_PATH];
+        if (resolve_cmd_in_path(cmd, resolved, sizeof(resolved))) {
+            char exec_line[SHELL_LINE_MAX];
+            size_t rlen;
+            kstrncpy(exec_line, resolved, sizeof(exec_line));
+            rlen = kstrlen(exec_line);
+            if (*p != '\0' && rlen + 2U < sizeof(exec_line)) {
+                exec_line[rlen++] = ' ';
+                kstrncpy(exec_line + rlen, p, sizeof(exec_line) - rlen);
+            }
+            cmd_exec(exec_line);
+        } else if (g_ai_auto_route && *p != '\0') {
+            cmd_ai_natural(skip_spaces(line));
+        } else {
+            kputs("[error] unknown command: ");
+            kputs(cmd);
+            kputs(" (type 'help')\n");
+        }
     }
 }
 
@@ -2487,7 +2573,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

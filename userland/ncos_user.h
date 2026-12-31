@@ -18,6 +18,10 @@
 #define SYS_PIPE         12U
 #define SYS_SLEEP        13U
 #define SYS_WAIT         14U
+#define SYS_IPC_SEND     15U
+#define SYS_IPC_RECV     16U
+#define SYS_AI_ASK       17U
+#define SYS_AI_RECALL    18U
 
 static inline uint64_t ncos_syscall0(uint64_t num) {
     uint64_t ret;
@@ -45,8 +49,26 @@ static inline uint64_t sys_print(const char *s) { return ncos_syscall1(SYS_PRINT
 static inline void     sys_exit(int64_t code) { (void)ncos_syscall1(SYS_EXIT, (uint64_t)code); for (;;) {} }
 static inline uint64_t sys_brk(uint64_t addr) { return ncos_syscall1(SYS_BRK, addr); }
 static inline uint64_t sys_sleep(uint64_t ms) { return ncos_syscall1(SYS_SLEEP, ms); }
+static inline uint64_t ncos_syscall2(uint64_t num, uint64_t a0, uint64_t a1) {
+    uint64_t ret;
+    __asm__ __volatile__("int $0x80" : "=a"(ret) : "a"(num), "D"(a0), "S"(a1) : "memory");
+    return ret;
+}
+
 static inline int64_t  sys_write(int fd, const void *buf, size_t len) {
     return (int64_t)ncos_syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)(uintptr_t)buf, (uint64_t)len);
+}
+static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
+    return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);
+}
+static inline int64_t  sys_ipc_recv(char *out_buf, size_t cap) {
+    return (int64_t)ncos_syscall2(SYS_IPC_RECV, (uint64_t)(uintptr_t)out_buf, (uint64_t)cap);
+}
+static inline int64_t  sys_ai_ask(const char *query, char *out_intent, size_t cap) {
+    return (int64_t)ncos_syscall3(SYS_AI_ASK, (uint64_t)(uintptr_t)query, (uint64_t)(uintptr_t)out_intent, (uint64_t)cap);
+}
+static inline int64_t  sys_ai_recall(const char *query, char *out_fact, size_t cap) {
+    return (int64_t)ncos_syscall3(SYS_AI_RECALL, (uint64_t)(uintptr_t)query, (uint64_t)(uintptr_t)out_fact, (uint64_t)cap);
 }
 
 static inline void u_print_u64(uint64_t val) {
