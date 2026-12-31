@@ -6,7 +6,9 @@ OBJCOPY := objcopy
 CFLAGS  := -std=c99 -ffreestanding -O2 -g \
            -Wall -Wextra -Wpedantic -Werror \
            -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wundef \
-           -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+           -march=x86-64 -mgeneral-regs-only -mno-red-zone \
+           -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-80387 \
+           -fcf-protection=none -fno-builtin -fno-strict-aliasing \
            -fno-pic -fno-pie -fno-stack-protector -mcmodel=small \
            -Iinclude -Ibuild/user
 
@@ -72,7 +74,9 @@ HOST_CFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror \
 USER_DIR     := $(BUILD)/user
 USER_CFLAGS  := -std=c99 -ffreestanding -Os -Wall -Wextra -Wpedantic -Werror \
                 -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
-                -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+                -march=x86-64 -mgeneral-regs-only -mno-red-zone \
+                -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-80387 \
+                -fcf-protection=none -fno-builtin -fno-strict-aliasing \
                 -fno-pic -fno-pie -fno-stack-protector -mcmodel=small -Iuserland
 USER_LDFLAGS := -T userland/user.ld -nostdlib --nmagic -s --no-warn-rwx-segments
 USER_BINS_H  := $(USER_DIR)/user_bins_gen.h

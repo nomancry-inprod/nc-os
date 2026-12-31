@@ -28,4 +28,14 @@ jobs:
         run: make test-host
 
       - name: Boot ISO in QEMU x86_64 and run E2E interactive shell tests
-        run: python3 tests/qemu_e2e.py
+        run: |
+          set -o pipefail
+          if ! python3 tests/qemu_e2e.py 2>&1 | tee build/qemu_e2e.log; then
+            RIP=$(grep -oE 'rip=0x[0-9a-fA-F]+' build/qemu_e2e.log | head -n1 | cut -d= -f2 || true)
+            if [ -n "$RIP" ] && [ -f build/ncos.elf ]; then
+              echo "=== Disassembly around panic $RIP ==="
+              addr2line -e build/ncos.elf -f -i "$RIP" || true
+              objdump -d -S build/ncos.elf | grep -i -C 12 "${RIP#0x}:" || true
+            fi
+            exit 1
+          fi
