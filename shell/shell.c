@@ -166,6 +166,133 @@ static void normalize_ramfs_path(const char *raw, char *out, size_t cap) {
     }
 }
 
+static uint32_t g_sh_depth = 0U;
+static void execute_line(const char *line);
+
+static bool vfs_is_ncfs_path(const char *path, const char **out_name) {
+    const char *name;
+    size_t i;
+    if (!path || kstrncmp(path, "/mnt/ncfs/", 10U) != 0) {
+        return false;
+    }
+    name = path + 10U;
+    if (name[0] == '\0' || kstrlen(name) >= NCFS_NAME_MAX) {
+        return false;
+    }
+    for (i = 0U; name[i] != '\0'; i++) {
+        if (name[i] == '/') {
+            return false;
+        }
+    }
+    if (out_name) {
+        *out_name = name;
+    }
+    return true;
+}
+
+static bool vfs_read(const char *path, char *out_buf, size_t cap, size_t *out_len) {
+    const char *nname = NULL;
+    if (vfs_is_ncfs_path(path, &nname)) {
+        size_t nlen = 0U;
+        if (!ncfs_is_mounted() || !out_buf || cap == 0U) {
+            return false;
+        }
+        if (!ncfs_read(nname, (uint8_t *)out_buf, cap - 1U, &nlen)) {
+            return false;
+        }
+        out_buf[nlen] = '\0';
+        if (out_len) {
+            *out_len = nlen;
+        }
+        return true;
+    }
+    return ramfs_read(path, out_buf, cap, out_len);
+}
+
+static bool vfs_write(const char *path, const char *data, size_t len) {
+    const char *nname = NULL;
+    if (vfs_is_ncfs_path(path, &nname)) {
+        if (!ncfs_is_mounted()) {
+            return false;
+        }
+        return ncfs_write(nname, (const uint8_t *)data, len);
+    }
+    return ramfs_write(path, data, len, false);
+}
+
+static bool vfs_delete(const char *path) {
+    const char *nname = NULL;
+    if (vfs_is_ncfs_path(path, &nname)) {
+        if (!ncfs_is_mounted()) {
+            return false;
+        }
+        return ncfs_delete(nname);
+    }
+    return ramfs_delete(path);
+}
+
+static void run_script_buffer(const char *label, const char *buf, size_t len) {
+    size_t pos = 0U;
+    uint64_t ran = 0U;
+    char line[SHELL_LINE_MAX];
+
+    if (g_sh_depth >= 4U) {
+        kputs("[error] sh: max recursion depth exceeded\n");
+        return;
+    }
+    g_sh_depth++;
+    while (pos < len) {
+        size_t start = pos;
+        size_t llen;
+        const char *trimmed;
+        while (pos < len && buf[pos] != '\n' && buf[pos] != '\r') {
+            pos++;
+        }
+        llen = pos - start;
+        if (llen >= sizeof(line)) {
+            llen = sizeof(line) - 1U;
+        }
+        kmemcpy(line, buf + start, llen);
+        line[llen] = '\0';
+        while (pos < len && (buf[pos] == '\r' || buf[pos] == '\n')) {
+            pos++;
+        }
+        trimmed = skip_spaces(line);
+        if (trimmed[0] == '\0' || trimmed[0] == '#') {
+            continue;
+        }
+        execute_line(trimmed);
+        ran++;
+    }
+    g_sh_depth--;
+    kputs("[sh] executed ");
+    kprint_u64(ran);
+    kputs(" commands from ");
+    kputs(label);
+    kputs("\n");
+}
+
+static void cmd_sh(const char *args) {
+    char raw[RAMFS_MAX_PATH];
+    char path[RAMFS_MAX_PATH];
+    char buf[RAMFS_MAX_CONTENT];
+    size_t len = 0U;
+
+    next_token(args, raw, sizeof(raw));
+    if (raw[0] == '\0') {
+        kputs("[error] usage: sh <script_path>\n");
+        return;
+    }
+    normalize_ramfs_path(raw, path, sizeof(path));
+    if (!vfs_read(path, buf, sizeof(buf), &len)) {
+        kputs("[error] sh: script not found: ");
+        kputs(raw);
+        kputs("\n");
+        return;
+    }
+    run_script_buffer(path, buf, len);
+}
+
 static void print_2d(uint8_t v) {
     if (v < 10U) {
         kputc('0');
@@ -185,6 +312,7 @@ static void cmd_help(void) {
     kputs("  pwd | cd | mkdir | ls [-a] - Hierarchical RamFS directory navigation\n");
     kputs("  cat|write|cp|mv|rm|echo    - RamFS file I/O, copy, move & echo\n");
     kputs("  grep | wc | cmd1|cmd2 > f  - Search, word count, shell pipes & redirection (>, >>)\n");
+    kputs("  sh <file> | /mnt/ncfs      - Run shell script (auto-runs /mnt/ncfs/rc.sh on boot)\n");
     kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
     kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
     kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
@@ -376,6 +504,28 @@ static void cmd_ls(const char *args) {
         normalize_ramfs_path(arg, target, sizeof(target));
     }
 
+    if (kstrcmp(target, "/mnt/ncfs") == 0) {
+        ncfs_stat_t nitems[NCFS_MAX_FILES];
+        size_t nn;
+        if (!ncfs_is_mounted()) {
+            kputs("(ncfs not mounted)\n");
+            return;
+        }
+        nn = ncfs_list(nitems, NCFS_MAX_FILES);
+        if (nn == 0U) {
+            kputs("(empty)\n");
+            return;
+        }
+        for (i = 0U; i < nn; i++) {
+            kputs("[NCFS] ");
+            kputs(nitems[i].name);
+            kputs(" (");
+            kprint_u64(nitems[i].size);
+            kputs(" bytes)\n");
+        }
+        return;
+    }
+
     if (!ramfs_is_dir(target)) {
         ramfs_stat_t st;
         if (ramfs_stat(target, &st)) {
@@ -443,7 +593,7 @@ static void cmd_cp(const char *args) {
     }
     normalize_ramfs_path(raw_src, src, sizeof(src));
     normalize_ramfs_path(raw_dst, dst, sizeof(dst));
-    if (!ramfs_read(src, buf, sizeof(buf), &len)) {
+    if (!vfs_read(src, buf, sizeof(buf), &len)) {
         kputs("[error] cp: source not found: ");
         kputs(raw_src);
         kputs("\n");
@@ -463,13 +613,13 @@ static void cmd_cp(const char *args) {
         }
         kstrncpy(dst, joined, sizeof(dst));
     }
-    if (!ramfs_write(dst, buf, len, false)) {
+    if (!vfs_write(dst, buf, len)) {
         kputs("[error] cp: failed to write destination: ");
         kputs(dst);
         kputs("\n");
         return;
     }
-    kputs("[ramfs] copied ");
+    kputs("[vfs] copied ");
     kputs(src);
     kputs(" -> ");
     kputs(dst);
@@ -496,20 +646,24 @@ static void cmd_mv(const char *args) {
     }
     normalize_ramfs_path(raw_src, src, sizeof(src));
     normalize_ramfs_path(raw_dst, dst, sizeof(dst));
-    if (!ramfs_stat(src, &st) || st.is_dir) {
+    if (!vfs_is_ncfs_path(src, NULL)) {
+        if (!ramfs_stat(src, &st) || st.is_dir) {
+            kputs("[error] mv: source file not found: ");
+            kputs(raw_src);
+            kputs("\n");
+            return;
+        }
+        if (st.readonly) {
+            kputs("[error] mv: source is readonly: ");
+            kputs(src);
+            kputs("\n");
+            return;
+        }
+    }
+    if (!vfs_read(src, buf, sizeof(buf), &len)) {
         kputs("[error] mv: source file not found: ");
         kputs(raw_src);
         kputs("\n");
-        return;
-    }
-    if (st.readonly) {
-        kputs("[error] mv: source is readonly: ");
-        kputs(src);
-        kputs("\n");
-        return;
-    }
-    if (!ramfs_read(src, buf, sizeof(buf), &len)) {
-        kputs("[error] mv: read failed\n");
         return;
     }
     if (ramfs_is_dir(dst)) {
@@ -529,14 +683,14 @@ static void cmd_mv(const char *args) {
     if (kstrcmp(src, dst) == 0) {
         return;
     }
-    if (!ramfs_write(dst, buf, len, false)) {
+    if (!vfs_write(dst, buf, len)) {
         kputs("[error] mv: failed to write destination: ");
         kputs(dst);
         kputs("\n");
         return;
     }
-    (void)ramfs_delete(src);
-    kputs("[ramfs] moved ");
+    (void)vfs_delete(src);
+    kputs("[vfs] moved ");
     kputs(src);
     kputs(" -> ");
     kputs(dst);
@@ -571,7 +725,7 @@ static void cmd_grep(const char *args) {
         len = g_stdin_len;
     } else {
         normalize_ramfs_path(raw, path, sizeof(path));
-        if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+        if (!vfs_read(path, buf, sizeof(buf), &len)) {
             kputs("[error] grep: file not found: ");
             kputs(raw);
             kputs("\n");
@@ -633,7 +787,7 @@ static void cmd_wc(const char *args) {
         len = g_stdin_len;
     } else {
         normalize_ramfs_path(raw, path, sizeof(path));
-        if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+        if (!vfs_read(path, buf, sizeof(buf), &len)) {
             kputs("[error] wc: file not found: ");
             kputs(raw);
             kputs("\n");
@@ -1578,6 +1732,8 @@ static void execute_single_cmd(const char *line) {
         cmd_grep(p);
     } else if (kstrcmp(cmd, "wc") == 0) {
         cmd_wc(p);
+    } else if (kstrcmp(cmd, "sh") == 0) {
+        cmd_sh(p);
     } else if (kstrcmp(cmd, "echo") == 0) {
         kputs(p);
         kputs("\n");
@@ -1599,7 +1755,7 @@ static void execute_single_cmd(const char *line) {
             return;
         }
         normalize_ramfs_path(raw, path, sizeof(path));
-        if (!ramfs_read(path, buf, sizeof(buf), &len)) {
+        if (!vfs_read(path, buf, sizeof(buf), &len)) {
             kputs("[error] file not found or invalid path: ");
             kputs(raw);
             kputs("\n");
@@ -1619,7 +1775,7 @@ static void execute_single_cmd(const char *line) {
             kputs("[error] usage: write <path> <text>\n");
             return;
         }
-        if (!ramfs_write(path, content, kstrlen(content), false)) {
+        if (!vfs_write(path, content, kstrlen(content))) {
             kputs("[error] failed to write file (invalid path, readonly, or full)\n");
         } else {
             kputs("[ramfs] wrote ");
@@ -1633,7 +1789,7 @@ static void execute_single_cmd(const char *line) {
         char path[RAMFS_MAX_PATH];
         next_token(p, raw, sizeof(raw));
         normalize_ramfs_path(raw, path, sizeof(path));
-        if (!ramfs_delete(path)) {
+        if (!vfs_delete(path)) {
             kputs("[error] cannot delete file (readonly or not found): ");
             kputs(raw);
             kputs("\n");
@@ -1752,7 +1908,7 @@ static void write_redirect_output(const char *raw_target, bool append, const cha
     }
     if (append) {
         size_t exist_len = 0U;
-        if (ramfs_read(path, merged, sizeof(merged), &exist_len)) {
+        if (vfs_read(path, merged, sizeof(merged), &exist_len)) {
             out_len = exist_len;
         }
     }
@@ -1765,7 +1921,7 @@ static void write_redirect_output(const char *raw_target, bool append, const cha
         }
     }
     merged[out_len] = '\0';
-    if (!ramfs_write(path, merged, out_len, false)) {
+    if (!vfs_write(path, merged, out_len)) {
         kputs("[error] redirect failed (readonly or invalid path): ");
         kputs(path);
         kputs("\n");
@@ -1887,7 +2043,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
@@ -1912,6 +2068,15 @@ static void shell_try_tab_complete(char *line, size_t *len) {
 void shell_run(void) {
     char line[SHELL_LINE_MAX];
     size_t len;
+
+    if (ncfs_is_mounted()) {
+        char rc_buf[RAMFS_MAX_CONTENT];
+        size_t rc_len = 0U;
+        if (vfs_read("/mnt/ncfs/rc.sh", rc_buf, sizeof(rc_buf), &rc_len) && rc_len > 0U) {
+            kputs("[rc] running /mnt/ncfs/rc.sh...\n");
+            run_script_buffer("/mnt/ncfs/rc.sh", rc_buf, rc_len);
+        }
+    }
 
     for (;;) {
         size_t hist_cursor = g_hist_count;

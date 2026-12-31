@@ -151,13 +151,13 @@ def main():
     proc = start_qemu(iso_path, disk_path, udp_port=udp_port, http_port=http_port)
     try:
         boot_out = read_until(proc, "nc-os:/> ", timeout=20.0)
-        assert "NC-OS v0.14.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
+        assert "NC-OS v0.15.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
         assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
-        print("[E2E Boot 1] Booted NC-OS v0.14.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
+        print("[E2E Boot 1] Booted NC-OS v0.15.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
-        assert "NC-OS 0.14.0 x86_64 bare-metal strict-c99" in out, out
+        assert "NC-OS 0.15.0 x86_64 bare-metal strict-c99" in out, out
 
         out = send_cmd(proc, "date")
         assert "[rtc] 20" in out and " UTC" in out, out
@@ -213,6 +213,29 @@ def main():
         out = send_cmd(proc, "ai recall int 0x80 syscalls")
         assert "ncos uses int 0x80 syscalls" in out, out
         print("[E2E Boot 1] NCFS format/write + Q16 Vector RAG remember/recall OK")
+
+        # v0.15.0: Unified VFS /mnt/ncfs + sh script runner + persistent /mnt/ncfs/rc.sh boot script
+        out = send_cmd(proc, "cp /etc/motd /mnt/ncfs/motd.bak")
+        assert "[vfs] copied /etc/motd -> /mnt/ncfs/motd.bak" in out, out
+        out = send_cmd(proc, "cd /mnt/ncfs")
+        assert "nc-os:/mnt/ncfs> " in out, out
+        out = send_cmd(proc, "ls")
+        assert "[NCFS] motd.bak" in out and "[NCFS] config.txt" in out, out
+        out = send_cmd(proc, "grep Strict motd.bak")
+        assert "L2: Built from scratch in Strict ISO C99 + GAS Assembly." in out, out
+        out = send_cmd(proc, "uname > sys.txt")
+        out = send_cmd(proc, "cat sys.txt")
+        assert "NC-OS 0.15.0 x86_64 bare-metal strict-c99" in out, out
+        out = send_cmd(proc, "echo # NC-OS boot autorun > rc.sh")
+        out = send_cmd(proc, "echo mkdir /tmp/autorun >> rc.sh")
+        out = send_cmd(proc, "echo cp /mnt/ncfs/sys.txt /tmp/autorun/sys_copy.txt >> rc.sh")
+        out = send_cmd(proc, "cd /")
+        out = send_cmd(proc, "echo echo hello_from_sh > /tmp/demo.sh")
+        out = send_cmd(proc, "sh /tmp/demo.sh")
+        assert "hello_from_sh" in out and "[sh] executed 1 commands from /tmp/demo.sh" in out, out
+        out = send_cmd(proc, "sh /tmp/missing.sh")
+        assert "[error] sh: script not found" in out, out
+        print("[E2E Boot 1] Unified VFS /mnt/ncfs + sh script runner + /mnt/ncfs/rc.sh created OK!")
 
         out = send_cmd(proc, "mkbin probe probe.elf")
         assert "[mkbin] installed ELF64 'probe'" in out and "NCFS:probe.elf" in out, out
@@ -284,7 +307,7 @@ def main():
         out = send_cmd(proc, "help")
         assert "pwd | cd | mkdir | ls [-a]" in out and "ring3 [hello|fsio|fault|brk|pipe|mp]" in out, out
 
-        # v0.14.0: dynamic cwd prompt, echo, cp, mv, shell pipes (|) & redirection (>, >>)
+        # v0.15.0: dynamic cwd prompt, echo, cp, mv, shell pipes (|) & redirection (>, >>)
         out = send_cmd(proc, "cd /etc")
         assert "nc-os:/etc> " in out, out
         out = send_cmd(proc, "cat motd | grep Strict")
@@ -294,17 +317,17 @@ def main():
         out = send_cmd(proc, "ps | grep watchdog")
         assert "ai_watchdog" in out, out
         out = send_cmd(proc, "cp motd /tmp")
-        assert "[ramfs] copied /etc/motd -> /tmp/motd" in out, out
+        assert "[vfs] copied /etc/motd -> /tmp/motd" in out, out
         out = send_cmd(proc, "mv motd /tmp/blocked.txt")
         assert "[error] mv: source is readonly" in out, out
         out = send_cmd(proc, "cd /tmp")
         assert "nc-os:/tmp> " in out, out
         out = send_cmd(proc, "mv motd motd_moved.txt")
-        assert "[ramfs] moved /tmp/motd -> /tmp/motd_moved.txt" in out, out
+        assert "[vfs] moved /tmp/motd -> /tmp/motd_moved.txt" in out, out
         out = send_cmd(proc, "uname > ver.txt")
         out = send_cmd(proc, "echo line_two >> ver.txt")
         out = send_cmd(proc, "cat ver.txt")
-        assert "NC-OS 0.14.0" in out and "line_two" in out, out
+        assert "NC-OS 0.15.0" in out and "line_two" in out, out
         out = send_cmd(proc, "cat /etc/motd | grep Strict > hit.txt")
         out = send_cmd(proc, "cat hit.txt")
         assert "L2: Built from scratch in Strict ISO C99 + GAS Assembly." in out, out
@@ -334,7 +357,7 @@ def main():
 
         # Live external host -> QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS UDP:9000 AI-RPC!
         r = udp_rpc(udp_port, "PING")
-        assert r == "PONG NC-OS v0.14.0", r
+        assert r == "PONG NC-OS v0.15.0", r
         r = udp_rpc(udp_port, "ASK check memory and heap")
         assert r.startswith("INTENT=MEM_DIAG"), r
         r = udp_rpc(udp_port, "REMEMBER remote udp rpc works over virtio net")
@@ -346,7 +369,7 @@ def main():
         r = udp_rpc(udp_port, "XFORM bare metal neural kernel")
         assert r.startswith("HEADS=2 H0="), r
         r = udp_rpc(udp_port, "STATUS")
-        assert "NC-OS v0.14.0" in r and "RAG_FACTS=3" in r, r
+        assert "NC-OS v0.15.0" in r and "RAG_FACTS=3" in r, r
 
         out = send_cmd(proc, "net rpc")
         assert "UDP port=9000 ip=10.0.2.15 handled=7" in out, out
@@ -354,7 +377,7 @@ def main():
 
         # Live External TCP/HTTP/1.0 JSON API over QEMU SLIRP hostfwd -> VirtIO-Net -> NC-OS TCP:8080!
         st, j = http_get_json(http_port, "/status")
-        assert st == 200 and j["os"] == "NC-OS" and j["version"] == "0.14.0" and j["rag_facts"] == 3, j
+        assert st == 200 and j["os"] == "NC-OS" and j["version"] == "0.15.0" and j["rag_facts"] == 3, j
         st, j = http_get_json(http_port, "/ask?q=check+memory+heap")
         assert st == 200 and j["intent"] == "MEM_DIAG", j
         st, j = http_get_json(http_port, "/recall?q=remote+udp+rpc")
@@ -368,7 +391,7 @@ def main():
             assert err.code == 404, err.code
 
         st, ct, html = http_get_text(http_port, "/ui")
-        assert st == 200 and "text/html" in ct and "NC-OS v0.14.0" in html, (st, ct, html)
+        assert st == 200 and "text/html" in ct and "NC-OS v0.15.0" in html, (st, ct, html)
         st, j = http_post_json(http_port, "/remember", "http post rag fact persisted across reboot")
         assert st == 200 and j["stored"] is True and j["count"] == 4 and j["persisted"] is True, j
         st, j = http_post_json(http_port, "/train", "MEM_DIAG http_heap_probe")
@@ -394,16 +417,22 @@ def main():
     proc2 = start_qemu(iso_path, disk_path)
     try:
         boot_out = read_until(proc2, "nc-os:/> ", timeout=20.0)
-        assert "NC-OS v0.14.0" in boot_out, boot_out
+        assert "NC-OS v0.15.0" in boot_out, boot_out
         assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
         out = send_cmd(proc2, "disk read 2")
         assert "HelloVirtIOSector2" in out, out
         print("[E2E Boot 2] Raw disk sector 2 persisted across cold reboot!")
+        assert "[rc] running /mnt/ncfs/rc.sh..." in boot_out, boot_out
+        assert "[sh] executed 2 commands from /mnt/ncfs/rc.sh" in boot_out, boot_out
+        out = send_cmd(proc2, "cat /tmp/autorun/sys_copy.txt")
+        assert "NC-OS 0.15.0 x86_64 bare-metal strict-c99" in out, out
+        out = send_cmd(proc2, "cat /mnt/ncfs/motd.bak")
+        assert "Strict ISO C99 + GAS Assembly" in out, out
         out = send_cmd(proc2, "ncfs cat config.txt")
         assert "ai_mode=autonomous" in out, out
-        print("[E2E Boot 2] NCFS auto-mounted & persisted config.txt across cold reboot!")
+        print("[E2E Boot 2] Auto-ran /mnt/ncfs/rc.sh on cold boot + Unified VFS /mnt/ncfs persisted OK!")
         out = send_cmd(proc2, "exec probe.elf")
         assert "[ring3-probe] loaded from NCFS disk" in out, out
         assert "vaddr=0x40000000 exited cleanly with code=7" in out, out
@@ -455,7 +484,7 @@ def main():
         send_cmd(proc2, "halt", wait_prompt=False)
         rc = proc2.wait(timeout=10.0)
         assert rc == 1, f"Unexpected QEMU exit code on Boot 2: {rc}"
-        print("=== ALL NC-OS v0.14.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
+        print("=== ALL NC-OS v0.15.0 QEMU x86_64 2-BOOT E2E CHECKS PASSED ===")
     finally:
         stop_qemu(proc2)
         if os.path.exists(disk_path):

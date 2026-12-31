@@ -47,6 +47,8 @@ void ramfs_init(void) {
     (void)ramfs_mkdir("/tmp");
     (void)ramfs_mkdir("/bin");
     (void)ramfs_mkdir("/home");
+    (void)ramfs_mkdir("/mnt");
+    (void)ramfs_mkdir("/mnt/ncfs");
     ramfs_write("/etc/motd", motd, kstrlen(motd), true);
     ramfs_write("/etc/model.info", model_info, kstrlen(model_info), true);
 }
