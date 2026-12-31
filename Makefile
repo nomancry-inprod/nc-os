@@ -8,7 +8,7 @@ CFLAGS  := -std=c99 -ffreestanding -O2 -g \
            -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wundef \
            -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
            -fno-pic -fno-pie -fno-stack-protector -mcmodel=small \
-           -Iinclude
+           -Iinclude -Ibuild/user
 
 ASFLAGS := -c -Iinclude -fno-pic -fno-pie
 LDFLAGS := -T linker.ld -nostdlib -z max-page-size=0x1000 --no-warn-rwx-segments
@@ -64,11 +64,36 @@ HOST_TEST_BIN := $(BUILD)/host_tests
 HOST_CFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror \
                -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
                -fsanitize=address,undefined -fno-sanitize-recover=all \
-               -fno-omit-frame-pointer -Iinclude -DNCOS_HOST_TEST=1
+               -fno-omit-frame-pointer -Iinclude -Ibuild/user -DNCOS_HOST_TEST=1
 
 .PHONY: all iso run run-disk test-host clean
 
-all: $(KERNEL_ELF) $(KERNEL_ISO)
+
+USER_DIR     := $(BUILD)/user
+USER_CFLAGS  := -std=c99 -ffreestanding -Os -Wall -Wextra -Wpedantic -Werror \
+                -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
+                -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+                -fno-pic -fno-pie -fno-stack-protector -mcmodel=small -Iuserland
+USER_LDFLAGS := -T userland/user.ld -nostdlib --nmagic -s --no-warn-rwx-segments
+USER_BINS_H  := $(USER_DIR)/user_bins_gen.h
+
+$(USER_DIR)/crt0.o: userland/crt0.S
+	@mkdir -p $(USER_DIR)
+	$(AS) -c -fno-pic -fno-pie $< -o $@
+
+$(USER_DIR)/%.o: userland/%.c userland/ncos_user.h
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_DIR)/%.elf: $(USER_DIR)/crt0.o $(USER_DIR)/%.o userland/user.ld
+	$(LD) $(USER_LDFLAGS) -o $@ $(USER_DIR)/crt0.o $(USER_DIR)/$*.o
+
+$(USER_BINS_H): $(USER_DIR)/sysinfo.elf $(USER_DIR)/heapdemo.elf tools/gen_user_bins.py
+	python3 tools/gen_user_bins.py $@ sysinfo=$(USER_DIR)/sysinfo.elf heapdemo=$(USER_DIR)/heapdemo.elf
+
+$(BUILD)/fs/ramfs.o: $(USER_BINS_H)
+
+all: $(USER_BINS_H) $(KERNEL_ELF) $(KERNEL_ISO)
 
 $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
@@ -100,7 +125,7 @@ run: $(KERNEL_ISO)
 run-disk: $(KERNEL_ISO) $(DISK_IMG)
 	qemu-system-x86_64 -cdrom $(KERNEL_ISO) -drive file=$(DISK_IMG),if=virtio,format=raw -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -m 128M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
-test-host:
+test-host: $(USER_BINS_H)
 	@mkdir -p $(BUILD)
 	$(CC) $(HOST_CFLAGS) \
 		tests/host_tests.c \

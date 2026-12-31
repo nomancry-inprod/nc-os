@@ -230,7 +230,7 @@ typedef struct {
     char              name[SCHED_NAME_MAX];
     volatile bool     done;
     volatile int64_t  exit_code;
-    uint8_t           elf_buf[512];
+    uint8_t           elf_buf[2048];
     size_t            elf_len;
     int               argc;
     char              argv_buf[4][32];
@@ -1521,21 +1521,27 @@ static void cmd_exec(const char *args) {
         return;
     }
     kstrncpy(fname, arg_store[0], sizeof(fname));
-    if (!ncfs_is_mounted()) {
-        kputs("[error] NCFS not mounted\n");
-        return;
-    }
     elf_buf = (uint8_t *)kmalloc(4096U);
     if (!elf_buf) {
         kputs("[error] OOM allocating ELF buffer\n");
         return;
     }
-    if (!ncfs_read(fname, elf_buf, 4096U, &elf_len)) {
-        kfree(elf_buf);
-        kputs("[error] NCFS file not found or CRC32 corrupt: ");
-        kputs(fname);
-        kputs("\n");
-        return;
+    {
+        char vpath[RAMFS_MAX_PATH];
+        bool loaded = false;
+        normalize_ramfs_path(fname, vpath, sizeof(vpath));
+        if (vfs_read(vpath, (char *)elf_buf, 4096U, &elf_len)) {
+            loaded = true;
+        } else if (ncfs_is_mounted() && ncfs_read(fname, elf_buf, 4096U, &elf_len)) {
+            loaded = true;
+        }
+        if (!loaded) {
+            kfree(elf_buf);
+            kputs("[error] executable not found or CRC32 corrupt: ");
+            kputs(fname);
+            kputs("\n");
+            return;
+        }
     }
     if (!elf64_load_into_arena(elf_buf, elf_len, &entry)) {
         kfree(elf_buf);
@@ -2307,10 +2313,22 @@ static void launch_bg_job(const char *cmd_str) {
             argc++;
             cur = skip_spaces(cur + tlen);
         }
-        if (argc == 0 || !ncfs_is_mounted() ||
-            !ncfs_read(g_jobs[slot].argv_buf[0], g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf), &flen)) {
-            kputs("[error] bg exec: NCFS binary not found\n");
-            return;
+        {
+            char vpath[RAMFS_MAX_PATH];
+            bool ok = false;
+            if (argc > 0) {
+                normalize_ramfs_path(g_jobs[slot].argv_buf[0], vpath, sizeof(vpath));
+                if (vfs_read(vpath, (char *)g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf), &flen)) {
+                    ok = true;
+                } else if (ncfs_is_mounted() &&
+                           ncfs_read(g_jobs[slot].argv_buf[0], g_jobs[slot].elf_buf, sizeof(g_jobs[slot].elf_buf), &flen)) {
+                    ok = true;
+                }
+            }
+            if (!ok) {
+                kputs("[error] bg exec: binary not found\n");
+                return;
+            }
         }
         g_jobs[slot].elf_len = flen;
         g_jobs[slot].argc = argc;

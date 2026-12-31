@@ -1,4 +1,5 @@
 #include "ncos.h"
+#include "user_bins_gen.h"
 
 typedef struct {
     bool   used;
@@ -51,6 +52,8 @@ void ramfs_init(void) {
     (void)ramfs_mkdir("/mnt/ncfs");
     ramfs_write("/etc/motd", motd, kstrlen(motd), true);
     ramfs_write("/etc/model.info", model_info, kstrlen(model_info), true);
+    ramfs_write("/bin/sysinfo.elf", (const char *)g_user_bin_sysinfo, g_user_bin_sysinfo_len, true);
+    ramfs_write("/bin/heapdemo.elf", (const char *)g_user_bin_heapdemo, g_user_bin_heapdemo_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {

@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.16.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.17.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.16.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.17.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.16.0") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.17.0") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -665,6 +665,17 @@ static void test_wx_and_posix_fd(void) {
         assert(elen > 150U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
         elen = elf64_build_ring3_sleep(elf, sizeof(elf));
         assert(elen > 180U && elf64_load_into_arena(elf, elen, &entry) && entry == VMM_USER_VADDR);
+
+        /* Verify GCC-compiled userland ELF64 binaries embedded in /bin/ */
+        {
+            char ubin[4096];
+            size_t ulen = 0U;
+            ramfs_init();
+            assert(ramfs_read("/bin/sysinfo.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
+            assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+            assert(ramfs_read("/bin/heapdemo.elf", ubin, sizeof(ubin), &ulen) && ulen > 256U);
+            assert(elf64_load_into_arena((const uint8_t *)ubin, ulen, &entry) && entry == VMM_USER_VADDR);
+        }
     }
 }
 

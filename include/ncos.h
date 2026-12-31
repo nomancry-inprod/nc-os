@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.16.0"
+#define NCOS_VERSION "0.17.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -254,7 +254,7 @@ void ipc_get_stats(ipc_stats_t *out);
 /* ---- In-Memory Virtual Filesystem (fs/ramfs.c) ---- */
 #define RAMFS_MAX_FILES    32
 #define RAMFS_MAX_PATH     48
-#define RAMFS_MAX_CONTENT  1024
+#define RAMFS_MAX_CONTENT  4096
 
 typedef struct {
     char   path[RAMFS_MAX_PATH];
