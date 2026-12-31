@@ -27,6 +27,8 @@
 #define SYS_DUP2         21U
 #define SYS_STAT         22U
 #define SYS_LISTDIR      23U
+#define SYS_SHM_MAP      24U
+#define SYS_SHM_UNMAP    25U
 
 static inline uint64_t ncos_syscall0(uint64_t num) {
     uint64_t ret;
@@ -89,6 +91,12 @@ static inline int64_t  sys_stat(const char *path, uint64_t *out_size) {
 }
 static inline int64_t  sys_listdir(const char *dir, char *out_buf, size_t cap) {
     return (int64_t)ncos_syscall3(SYS_LISTDIR, (uint64_t)(uintptr_t)dir, (uint64_t)(uintptr_t)out_buf, (uint64_t)cap);
+}
+static inline uint64_t sys_shm_map(uint32_t key) {
+    return ncos_syscall1(SYS_SHM_MAP, (uint64_t)key);
+}
+static inline void     sys_shm_unmap(void) {
+    (void)ncos_syscall0(SYS_SHM_UNMAP);
 }
 static inline uint64_t sys_ipc_send(uint64_t dst_pid, uint32_t tag, const char *msg) {
     return ncos_syscall3(SYS_IPC_SEND, dst_pid, (uint64_t)tag, (uint64_t)(uintptr_t)msg);

@@ -2754,7 +2754,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };
@@ -2773,6 +2773,28 @@ static void shell_try_tab_complete(char *line, size_t *len) {
     }
     if (matches == 1U) {
         shell_replace_line(line, len, cmds[last_idx]);
+    }
+}
+
+void shell_exec_capture(const char *cmd_line, char *out_buf, size_t out_cap, size_t *out_len) {
+    size_t captured = 0U;
+    if (!cmd_line || !out_buf || out_cap == 0U) {
+        if (out_len) {
+            *out_len = 0U;
+        }
+        return;
+    }
+    out_buf[0] = '\0';
+    console_capture_begin(out_buf, out_cap, &captured);
+    execute_line(cmd_line);
+    console_capture_end();
+    if (captured < out_cap) {
+        out_buf[captured] = '\0';
+    } else {
+        out_buf[out_cap - 1U] = '\0';
+    }
+    if (out_len) {
+        *out_len = captured;
     }
 }
 

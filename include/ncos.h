@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NCOS_VERSION "0.21.0"
+#define NCOS_VERSION "0.22.0"
 #define NCOS_ARCH    "x86_64"
 
 /* ---- Freestanding String, Memory & CRC32 Utils (kernel/kstring.c) ---- */
@@ -147,6 +147,7 @@ void  kheap_get_stats(kheap_stats_t *out);
 #define VMM_USER_VADDR        0x40000000ULL
 #define VMM_USER_WINDOW_SIZE  16384ULL
 #define VMM_USER_BRK_MAX_SIZE 65536ULL
+#define VMM_USER_SHM_VADDR    0x40020000ULL
 #define VMM_MAX_BASE_PAGES    4U
 #define VMM_PTE_PRESENT       0x001ULL
 #define VMM_PTE_WRITABLE      0x002ULL
@@ -167,12 +168,17 @@ typedef struct {
     uint64_t  demand_pages;
     bool      owns_base_pages;
     void     *base_pages[VMM_MAX_BASE_PAGES];
+    bool      shm_mapped;
+    uint32_t  shm_key;
 } vmm_space_t;
 
 bool     vmm_create_user_space(uint64_t phys_arena, size_t size_bytes, vmm_space_t *out);
 bool     vmm_create_user_space_pages(void *const *phys_pages, size_t num_pages, bool take_ownership, vmm_space_t *out);
 uint64_t vmm_brk(vmm_space_t *sp, uint64_t new_brk);
 bool     vmm_handle_demand_pf(vmm_space_t *sp, uint64_t fault_vaddr, uint64_t err_code);
+uint64_t vmm_shm_map(vmm_space_t *sp, uint32_t key);
+void     vmm_shm_unmap(vmm_space_t *sp);
+size_t   vmm_shm_active_count(void);
 void     vmm_destroy_user_space(vmm_space_t *sp);
 bool     vmm_translate(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_phys);
 bool     vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags);
@@ -429,6 +435,8 @@ bool   ai_mem_load_disk(void);
 #define SYS_DUP2         21U
 #define SYS_STAT         22U
 #define SYS_LISTDIR      23U
+#define SYS_SHM_MAP      24U
+#define SYS_SHM_UNMAP    25U
 
 /* ---- Per-Process POSIX-like File Descriptor Table (kernel/fd.c) ---- */
 #define FD_MAX      16U
@@ -549,6 +557,7 @@ size_t   net_http_handle_request(const char *req, char *resp, size_t resp_cap);
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST
 void shell_run(void);
+void shell_exec_capture(const char *cmd_line, char *out_buf, size_t out_cap, size_t *out_len);
 bool kernel_run_selftest(void);
 #endif
 

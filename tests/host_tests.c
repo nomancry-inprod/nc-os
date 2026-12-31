@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.21.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.22.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.21.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.22.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.21.0") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.22.0") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -757,7 +757,57 @@ static void test_wx_and_posix_fd(void) {
                 hl2 = net_http_handle_request("GET /ps HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
                 assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "kernel_shell") != NULL);
                 hl2 = net_http_handle_request("GET /ls HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
-                assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "/bin/uwc.elf") != NULL);
+                assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "/bin/shmdemo.elf") != NULL);
+
+                /* 11. Hardware Shared Memory IPC (cross-CR3 refcount + 0 PMM leaks) & HTTP POST /exec */
+                {
+                    pmm_stats_t sh0, sh1;
+                    void *pa[VMM_MAX_BASE_PAGES], *pb[VMM_MAX_BASE_PAGES];
+                    vmm_space_t spa, spb;
+                    uint64_t va_a, va_b, phys_a = 0U, phys_b = 0U;
+                    size_t si;
+
+                    pmm_get_stats(&sh0);
+                    assert(vmm_shm_active_count() == 0U);
+                    for (si = 0U; si < VMM_MAX_BASE_PAGES; si++) {
+                        pa[si] = pmm_alloc_page();
+                        pb[si] = pmm_alloc_page();
+                        assert(pa[si] != NULL && pb[si] != NULL);
+                    }
+                    assert(vmm_create_user_space_pages(pa, VMM_MAX_BASE_PAGES, true, &spa));
+                    assert(vmm_create_user_space_pages(pb, VMM_MAX_BASE_PAGES, true, &spb));
+
+                    /* Negative: key=0 rejected; unmapped SHM vaddr rejected */
+                    assert(vmm_shm_map(&spa, 0U) == 0U);
+                    assert(!vmm_is_user_range_space(&spa, VMM_USER_SHM_VADDR, 16U, true));
+
+                    /* Positive: two isolated CR3 spaces map same physical frame at VMM_USER_SHM_VADDR */
+                    va_a = vmm_shm_map(&spa, 777U);
+                    va_b = vmm_shm_map(&spb, 777U);
+                    assert(va_a == VMM_USER_SHM_VADDR && va_b == VMM_USER_SHM_VADDR);
+                    assert(vmm_shm_active_count() == 1U);
+                    assert(vmm_translate(&spa, VMM_USER_SHM_VADDR, &phys_a));
+                    assert(vmm_translate(&spb, VMM_USER_SHM_VADDR, &phys_b));
+                    assert(phys_a != 0U && phys_a == phys_b);
+                    assert(vmm_is_user_range_space(&spa, VMM_USER_SHM_VADDR, 64U, true));
+
+                    /* Destroy space A: refcount drops 2->1, slot stays alive for space B */
+                    vmm_destroy_user_space(&spa);
+                    assert(vmm_shm_active_count() == 1U);
+                    /* Destroy space B: refcount drops 1->0, PMM frame freed with 0 leaks */
+                    vmm_destroy_user_space(&spb);
+                    assert(vmm_shm_active_count() == 0U);
+                    pmm_get_stats(&sh1);
+                    assert(sh1.used_pages == sh0.used_pages);
+
+                    /* HTTP POST /exec: 200 OK, 403 Forbidden (halt/reboot), 400 Bad Request (empty) */
+                    hl2 = net_http_handle_request("POST /exec HTTP/1.0\r\nContent-Length: 5\r\n\r\nuname", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "host_exec:uname") != NULL);
+                    hl2 = net_http_handle_request("POST /exec HTTP/1.0\r\nContent-Length: 4\r\n\r\nhalt", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "403 Forbidden") != NULL);
+                    hl2 = net_http_handle_request("POST /exec HTTP/1.0\r\nContent-Length: 0\r\n\r\n", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "400 Bad Request") != NULL);
+                }
             }
         }
     }

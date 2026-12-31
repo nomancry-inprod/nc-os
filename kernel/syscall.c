@@ -381,6 +381,11 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
             ubuf[pos] = '\0';
             return (uint64_t)pos;
         }
+        case SYS_SHM_MAP:
+            return vmm_shm_map(cur_vmm, (uint32_t)arg0);
+        case SYS_SHM_UNMAP:
+            vmm_shm_unmap(cur_vmm);
+            return 0U;
         default:
             return UINT64_MAX;
     }

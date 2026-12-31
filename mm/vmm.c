@@ -7,8 +7,19 @@
  * - Lazy Demand Paging on #PF via SYS_BRK (0x40004000..0x40010000)
  */
 
-#define PTE_ADDR_MSK 0x000FFFFFFFFFF000ULL
-#define PTE_DIR_U    (VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER)
+#define PTE_ADDR_MSK      0x000FFFFFFFFFF000ULL
+#define PTE_DIR_U         (VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER)
+#define VMM_SHM_MAX_SLOTS 8U
+#define VMM_SHM_PT_IDX    32U
+
+typedef struct {
+    bool     used;
+    uint32_t key;
+    uint32_t refs;
+    void    *page;
+} vmm_shm_slot_t;
+
+static vmm_shm_slot_t g_shm_slots[VMM_SHM_MAX_SLOTS];
 
 #ifndef NCOS_HOST_TEST
 extern uint64_t pml4_table[512];
@@ -180,11 +191,104 @@ bool vmm_handle_demand_pf(vmm_space_t *sp, uint64_t fault_vaddr, uint64_t err_co
     return true;
 }
 
+uint64_t vmm_shm_map(vmm_space_t *sp, uint32_t key) {
+    size_t i;
+    int free_idx = -1;
+    int found_idx = -1;
+    uint64_t paddr;
+
+    if (!sp || !sp->pt || key == 0U) {
+        return 0U;
+    }
+    if (sp->shm_mapped) {
+        if (sp->shm_key == key) {
+            return VMM_USER_SHM_VADDR;
+        }
+        vmm_shm_unmap(sp);
+    }
+    for (i = 0U; i < VMM_SHM_MAX_SLOTS; i++) {
+        if (g_shm_slots[i].used && g_shm_slots[i].key == key) {
+            found_idx = (int)i;
+            break;
+        }
+        if (!g_shm_slots[i].used && free_idx < 0) {
+            free_idx = (int)i;
+        }
+    }
+    if (found_idx < 0) {
+        void *page;
+        if (free_idx < 0) {
+            return 0U;
+        }
+        page = pmm_alloc_page();
+        if (!page) {
+            return 0U;
+        }
+        kmemset(page, 0, 4096U);
+        g_shm_slots[free_idx].used = true;
+        g_shm_slots[free_idx].key  = key;
+        g_shm_slots[free_idx].refs = 0U;
+        g_shm_slots[free_idx].page = page;
+        found_idx = free_idx;
+    }
+    g_shm_slots[found_idx].refs++;
+    paddr = (uint64_t)(uintptr_t)g_shm_slots[found_idx].page;
+    sp->pt[VMM_SHM_PT_IDX] = (paddr & PTE_ADDR_MSK)
+                           | VMM_PTE_PRESENT | VMM_PTE_WRITABLE | VMM_PTE_USER | VMM_PTE_NX;
+    sp->shm_mapped = true;
+    sp->shm_key    = key;
+#ifndef NCOS_HOST_TEST
+    vmm_invlpg(VMM_USER_SHM_VADDR);
+#endif
+    return VMM_USER_SHM_VADDR;
+}
+
+void vmm_shm_unmap(vmm_space_t *sp) {
+    size_t i;
+    if (!sp || !sp->shm_mapped) {
+        return;
+    }
+    if (sp->pt) {
+        sp->pt[VMM_SHM_PT_IDX] = 0U;
+#ifndef NCOS_HOST_TEST
+        vmm_invlpg(VMM_USER_SHM_VADDR);
+#endif
+    }
+    for (i = 0U; i < VMM_SHM_MAX_SLOTS; i++) {
+        if (g_shm_slots[i].used && g_shm_slots[i].key == sp->shm_key) {
+            if (g_shm_slots[i].refs > 0U) {
+                g_shm_slots[i].refs--;
+            }
+            if (g_shm_slots[i].refs == 0U) {
+                if (g_shm_slots[i].page) {
+                    (void)pmm_free_page(g_shm_slots[i].page);
+                }
+                kmemset(&g_shm_slots[i], 0, sizeof(g_shm_slots[i]));
+            }
+            break;
+        }
+    }
+    sp->shm_mapped = false;
+    sp->shm_key    = 0U;
+}
+
+size_t vmm_shm_active_count(void) {
+    size_t i;
+    size_t count = 0U;
+    for (i = 0U; i < VMM_SHM_MAX_SLOTS; i++) {
+        if (g_shm_slots[i].used && g_shm_slots[i].refs > 0U) {
+            count++;
+        }
+    }
+    return count;
+}
+
 void vmm_destroy_user_space(vmm_space_t *sp) {
     size_t i;
     if (!sp) {
         return;
     }
+    vmm_shm_unmap(sp);
     /* Free any lazily demand-paged heap frames */
     if (sp->pt) {
         size_t max_pt = (size_t)((sp->brk_limit - VMM_USER_VADDR) >> 12);
@@ -273,6 +377,12 @@ bool vmm_page_flags(const vmm_space_t *sp, uint64_t vaddr, uint64_t *out_flags) 
 }
 
 bool vmm_is_user_range_space(const vmm_space_t *sp, uint64_t addr, size_t len, bool write_access) {
+    if (sp && sp->shm_mapped && addr >= VMM_USER_SHM_VADDR && addr < VMM_USER_SHM_VADDR + 4096ULL) {
+        if (len == 0U) {
+            return true;
+        }
+        return (uint64_t)len <= (VMM_USER_SHM_VADDR + 4096ULL - addr);
+    }
     uint64_t lo = write_access ? (VMM_USER_VADDR + 4096ULL) : VMM_USER_VADDR;
     uint64_t hi = (sp && sp->brk_curr >= VMM_USER_VADDR + VMM_USER_WINDOW_SIZE)
         ? sp->brk_curr

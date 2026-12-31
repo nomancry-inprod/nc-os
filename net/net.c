@@ -812,6 +812,29 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
             pos = append_str(body, sizeof(body), pos, "\"}\n");
             return build_http_json(resp, resp_cap, "200 OK", body);
         }
+        if (kstrcmp(path, "/exec") == 0) {
+            char cap_out[640];
+            size_t cap_len = 0U;
+            if (req_body[0] == '\0') {
+                return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"empty_command\"}\n");
+            }
+            if (kstrcmp(req_body, "halt") == 0 || kstrcmp(req_body, "reboot") == 0 ||
+                kstrncmp(req_body, "halt ", 5U) == 0 || kstrncmp(req_body, "reboot ", 7U) == 0) {
+                return build_http_json(resp, resp_cap, "403 Forbidden", "{\"error\":\"command_forbidden\"}\n");
+            }
+            cap_out[0] = '\0';
+#ifndef NCOS_HOST_TEST
+            shell_exec_capture(req_body, cap_out, sizeof(cap_out), &cap_len);
+            (void)cap_len;
+#else
+            cap_len = append_str(cap_out, sizeof(cap_out), 0U, "host_exec:");
+            (void)append_str(cap_out, sizeof(cap_out), cap_len, req_body);
+#endif
+            pos = append_str(body, sizeof(body), pos, "{\"ok\":true,\"output\":\"");
+            pos = append_json_safe(body, sizeof(body), pos, cap_out);
+            pos = append_str(body, sizeof(body), pos, "\"}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
         return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
     }
 
@@ -844,7 +867,7 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
             "</span></li></ul><p>API: <a href=/status>/status</a> | "
             "<a href=/ps>/ps</a> | <a href=/ls>/ls</a> | "
             "<a href=/ask?q=check+memory>/ask</a> | <a href=/xform?q=bare+metal+ai>/xform</a> | "
-            "POST /remember, POST /train</p></body></html>\n");
+            "POST /remember, POST /train, POST /exec</p></body></html>\n");
         return build_http_response(resp, resp_cap, "200 OK", "text/html; charset=utf-8", body);
     }
 
