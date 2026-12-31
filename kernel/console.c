@@ -1,11 +1,28 @@
 #include "ncos.h"
 #include "io.h"
 
+#define CONSOLE_CAP_STACK_MAX 4U
+
+typedef struct {
+    char   *buf;
+    size_t  cap;
+    size_t *len;
+} console_cap_t;
+
+static console_cap_t g_cap_stack[CONSOLE_CAP_STACK_MAX];
+static size_t        g_cap_depth = 0U;
+
 static char   *g_cap_buf = NULL;
 static size_t  g_cap_cap = 0U;
 static size_t *g_cap_len = NULL;
 
 void console_capture_begin(char *buf, size_t cap, size_t *len_out) {
+    if (g_cap_depth < CONSOLE_CAP_STACK_MAX) {
+        g_cap_stack[g_cap_depth].buf = g_cap_buf;
+        g_cap_stack[g_cap_depth].cap = g_cap_cap;
+        g_cap_stack[g_cap_depth].len = g_cap_len;
+        g_cap_depth++;
+    }
     g_cap_buf = buf;
     g_cap_cap = cap;
     g_cap_len = len_out;
@@ -18,9 +35,16 @@ void console_capture_begin(char *buf, size_t cap, size_t *len_out) {
 }
 
 void console_capture_end(void) {
-    g_cap_buf = NULL;
-    g_cap_cap = 0U;
-    g_cap_len = NULL;
+    if (g_cap_depth > 0U) {
+        g_cap_depth--;
+        g_cap_buf = g_cap_stack[g_cap_depth].buf;
+        g_cap_cap = g_cap_stack[g_cap_depth].cap;
+        g_cap_len = g_cap_stack[g_cap_depth].len;
+    } else {
+        g_cap_buf = NULL;
+        g_cap_cap = 0U;
+        g_cap_len = NULL;
+    }
 }
 
 void kputc(char c) {

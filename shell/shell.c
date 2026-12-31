@@ -113,6 +113,7 @@ static char        g_cwd[RAMFS_MAX_PATH] = "/";
 static const char *g_stdin_buf = NULL;
 static size_t      g_stdin_len = 0U;
 static bool        g_stdin_active = false;
+static bool        g_pipe_quiet_exec = false;
 static char        g_pipe_buf[2048];
 static char        g_pipe_buf2[2048];
 static char        g_redir_buf[2048];
@@ -610,46 +611,44 @@ static void print_2d(uint8_t v) {
     kprint_u64(v);
 }
 
-static void cmd_help(void) {
+static void help_pair(const char *left, const char *right) {
+    size_t column = kstrlen(left);
+    kputs("  ");
+    kputs(left);
+    while (column < 38U) {
+        kputc(' ');
+        ++column;
+    }
+    kputs(right);
+    kputc('\n');
+}
+
+static void help_heading(const char *left, const char *right) {
     kansi(ANSI_BOLD ANSI_CYAN);
-    kputs("NC-OS v" NCOS_VERSION " (" NCOS_ARCH ") Commands\n");
+    help_pair(left, right);
     kansi(ANSI_RESET);
+}
 
-    kansi(ANSI_BOLD ANSI_YELLOW); kputs(" [System & Scheduler]\n"); kansi(ANSI_RESET);
-    kputs("  help                       - Show this help\n");
-    kputs("  uname | uptime | date      - Version, PIT ticks, CMOS RTC UTC clock\n");
-    kputs("  mem | pmm                  - KHeap canaries & 4 KiB PMM page stats\n");
-    kputs("  ps | top | ups             - List tasks, CPU ticks & Ring-3 SYS_PS\n");
-    kputs("  spawn <name> | kill <pid>  - Spawn/terminate background AI agent tasks\n");
-    kputs("  yield | preempt            - Context switch & hardware IRQ0 proof\n");
-    kputs("  ipc <send|recv|stats>      - Kernel IPC mailbox bus\n");
-    kputs("  selftest | reboot | halt   - Self-test suite, reboot, or clean halt\n");
-
-    kansi(ANSI_BOLD ANSI_YELLOW); kputs(" [Filesystem & Shell]\n"); kansi(ANSI_RESET);
-    kputs("  pwd | cd | mkdir | ls [-a] - Hierarchical RamFS directory navigation\n");
-    kputs("  cat|write|cp|mv|rm|echo    - RamFS file I/O, copy, move & echo\n");
-    kputs("  grep | wc | cmd1|cmd2 > f  - Search, word count, pipes & redirection (>, >>)\n");
-    kputs("  sh <file> | /mnt/ncfs      - Run script (auto-runs /mnt/ncfs/rc.sh on boot)\n");
-    kputs("  disk <info|read|write>     - VirtIO-Blk PCI raw sector I/O\n");
-    kputs("  ncfs <format|ls|write|cat|rm> - Persistent CRC32 disk filesystem\n");
-    kputs("  env | export K=V | unset K - Shell environment variables ($VAR expansion)\n");
-    kputs("  history | !! | !<n>        - Command history & replay (Up/Down arrows)\n");
-
-    kansi(ANSI_BOLD ANSI_YELLOW); kputs(" [Ring-3 Userland & Network]\n"); kansi(ANSI_RESET);
-    kputs("  jobs | wait <pid> | cmd &  - Background Ring-3 jobs & POSIX SYS_WAIT/SLEEP\n");
-    kputs("  ring3 [hello|fsio|fault|brk|pipe|args|sleep|mp] - Run Ring-3 ELF64\n");
-    kputs("  mkbin <hello|probe|fsio|pipe|args|sleep|fault> <file> - Install ELF64 to NCFS\n");
-    kputs("  exec <file> [args...] [&]  - Run Ring-3 ELF64 with argc/argv (optional bg '&')\n");
-    kputs("  net <info|ping|rpc|http>   - VirtIO-Net NIC, ping, UDP:9000 & TCP:8080 HTTP\n");
-
-    kansi(ANSI_BOLD ANSI_MAGENTA); kputs(" [AI Neural Core (Q16.16)]\n"); kansi(ANSI_RESET);
-    kputs("  ai ask <query>             - Q16.16 MLP intent classifier + action\n");
-    kputs("  ai train <intent> <phrase> - Live online training of neural weights\n");
-    kputs("  ai save | ai load          - Persist/restore weights on VirtIO disk (CRC32)\n");
-    kputs("  ai attn|xform <sentence>   - Run Q16.16 Self-Attention / 2-Head Transformer\n");
-    kputs("  ai remember|recall <text>  - Q16.16 vector associative memory (RAG)\n");
-    kputs("  ai reflex | ai agent [audit] - EWMA reflex & autonomous watchdog audit\n");
-    kputs("  ai auto <on|off> | ? <msg> - Natural-language AI shell router\n");
+static void cmd_help(void) {
+    help_heading("System & Scheduler", "Filesystem & Shell");
+    help_pair("help | uname | uptime | date", "pwd | cd | mkdir | ls [-a]");
+    help_pair("bootlog     Startup log", "cat | write | cp | mv | rm | echo");
+    help_pair("sysinfo     RAM & Heap usage", "grep | wc | cmd1|cmd2 > file");
+    help_pair("mem | pmm   Allocator details", "sh <file> | /mnt/ncfs/rc.sh");
+    help_pair("ps | top | ups", "disk <info|read|write>");
+    help_pair("spawn <name> | kill <pid>", "ncfs <format|ls|write|cat|rm>");
+    help_pair("yield | preempt", "env | export K=V | unset K");
+    help_pair("ipc <send|recv|stats>", "test | if | for | sleep");
+    help_pair("selftest | reboot | halt", "history | !! | !<n>");
+    kputs("\n");
+    help_heading("Userland & Network", "AI Neural Core (Q16.16)");
+    help_pair("jobs | wait <pid> | cmd &", "ai ask <query> | ? <msg>");
+    help_pair("exec <file> [args...] [&]", "ai train <intent> <phrase>");
+    help_pair("mkbin <type> <file>", "ai save | ai load | ai auto <on|off>");
+    help_pair("net <info|ping|rpc|http>", "ai attn|xform <sentence>");
+    help_pair("UDP 9000  RPC  /  TCP 8080  HTTP", "ai remember|recall <text>");
+    help_pair("Ring-3 ELF64 demos", "ai reflex | ai agent [audit]");
+    kputs("  ring3 [hello|fsio|fault|brk|pipe|args|sleep|mp]\n");
 }
 
 static void cmd_date(void) {
@@ -1617,17 +1616,19 @@ static void cmd_exec(const char *args) {
     vmm_destroy_user_space(&uspace);
 
     g_last_exit_code = rc;
-    kansi(ANSI_DIM);
-    kputs("[exec] ");
-    kputs(fname);
-    kputs(" cr3=");
-    kprint_hex(ucr3);
-    kputs(" vaddr=");
-    kprint_hex(entry);
-    kputs(" exited cleanly with code=");
-    kprint_i64(rc);
-    kputs("\n");
-    kansi(ANSI_RESET);
+    if (!g_pipe_quiet_exec) {
+        kansi(ANSI_DIM);
+        kputs("[exec] ");
+        kputs(fname);
+        kputs(" cr3=");
+        kprint_hex(ucr3);
+        kputs(" vaddr=");
+        kprint_hex(entry);
+        kputs(" exited cleanly with code=");
+        kprint_i64(rc);
+        kputs("\n");
+        kansi(ANSI_RESET);
+    }
 }
 
 static bool vfs_exists_file(const char *path) {
@@ -2105,6 +2106,8 @@ static void execute_single_cmd(const char *line) {
 
     if (kstrcmp(cmd, "help") == 0) {
         cmd_help();
+    } else if (kstrcmp(cmd, "bootlog") == 0) {
+        boot_log_show();
     } else if (kstrcmp(cmd, "uname") == 0) {
         kputs("NC-OS " NCOS_VERSION " " NCOS_ARCH " bare-metal strict-c99\n");
     } else if (kstrcmp(cmd, "uptime") == 0) {
@@ -2708,22 +2711,28 @@ static void execute_pipeline_or_cmd(const char *line) {
             }
 
             if (!is_last) {
+                g_pipe_quiet_exec = true;
                 console_capture_begin(out_buf, sizeof(g_pipe_buf), &out_len);
                 execute_single_cmd(stages[s]);
                 console_capture_end();
+                g_pipe_quiet_exec = false;
                 cur_in = out_buf;
                 cur_in_len = out_len;
             } else if (has_redir) {
                 size_t rlen = 0U;
+                g_pipe_quiet_exec = true;
                 console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
                 execute_single_cmd(stages[s]);
                 console_capture_end();
+                g_pipe_quiet_exec = false;
                 g_stdin_active = false;
                 g_stdin_buf = NULL;
                 g_stdin_len = 0U;
                 write_redirect_output(redir_target, redir_append, g_redir_buf, rlen);
             } else {
+                g_pipe_quiet_exec = true;
                 execute_single_cmd(stages[s]);
+                g_pipe_quiet_exec = false;
                 g_stdin_active = false;
                 g_stdin_buf = NULL;
                 g_stdin_len = 0U;
@@ -2936,7 +2945,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
-        "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
+        "help", "bootlog", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
         "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "udate", "umv", "ups", "uhead", "ucp", "sleep", "if", "for",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Compile a Nomancry (.nc) program into a W^X-compliant NC-OS Ring-3 ELF64 binary.
+
+Uses `nc emit-c` when `nc` is available on PATH. Otherwise emits a notice and
+uses a minimal built-in fallback transpiler targeting `userland/nc_user_rt.h`.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+NCOS_ROOT = SCRIPT_DIR.parent
+USERLAND_DIR = NCOS_ROOT / "userland"
+CRT0_PATH = USERLAND_DIR / "crt0.S"
+LINKER_SCRIPT = USERLAND_DIR / "user.ld"
+USER_RT_HEADER = USERLAND_DIR / "nc_user_rt.h"
+
+USER_CFLAGS = [
+    "-std=c99",
+    "-ffreestanding",
+    "-Os",
+    "-DNC_NO_HEAP=1",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wshadow",
+    "-Wstrict-prototypes",
+    "-Wmissing-prototypes",
+    "-march=x86-64",
+    "-mgeneral-regs-only",
+    "-mno-red-zone",
+    "-mno-mmx",
+    "-mno-sse",
+    "-mno-sse2",
+    "-mno-avx",
+    "-mno-80387",
+    "-fcf-protection=none",
+    "-fno-builtin",
+    "-fno-strict-aliasing",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-stack-protector",
+    "-mcmodel=small",
+]
+
+# W^X linker flags: keep .text+.rodata (R E) and .data+.bss (RW) on separate
+# page-aligned PT_LOAD segments with a non-executable stack.
+USER_LDFLAGS = [
+    "-T",
+    str(LINKER_SCRIPT),
+    "-nostdlib",
+    "-z",
+    "max-page-size=0x1000",
+    "-z",
+    "noexecstack",
+    "-s",
+]
+
+PT_LOAD = 1
+PF_X = 0x1
+PF_W = 0x2
+
+
+def find_nc_compiler(explicit: str | None) -> str | None:
+    if explicit:
+        return explicit if Path(explicit).exists() else shutil.which(explicit)
+    return shutil.which("nc")
+
+
+def emit_c_with_nc(nc_bin: str, src_path: Path) -> str:
+    cmd = [nc_bin, "emit-c", str(src_path)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"`{' '.join(cmd)}` failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
+        )
+    c_src = proc.stdout
+    # Rewrite hosted runtime include to freestanding NC-OS shim when present.
+    c_src = re.sub(
+        r'#include\s+[<"]nc_rt\.h[>"]',
+        '#include "nc_user_rt.h"',
+        c_src,
+    )
+    if '#include "nc_user_rt.h"' not in c_src:
+        c_src = '#include "nc_user_rt.h"\n\n' + c_src
+    return c_src
+
+
+def _translate_fallback_stmt(line: str) -> str:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("//"):
+        return ""
+    if stripped.startswith("#["):
+        return ""
+
+    # let name: i64 = expr
+    m = re.match(r"^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*i64)?\s*=\s*(.+)$", stripped)
+    if m:
+        name, expr = m.group(1), m.group(2).rstrip(";")
+        return f"    nc_i64 {name} = (nc_i64)({expr});"
+
+    # print("...") -> nc_print_str("...")
+    m = re.match(r'^print\s*\(\s*("(?:\\.|[^"\\])*")\s*\)\s*;?$', stripped)
+    if m:
+        return f"    nc_print_str({m.group(1)});"
+
+    # print_i64(expr) -> nc_print_i64(expr)
+    m = re.match(r"^print_i64\s*\((.+)\)\s*;?$", stripped)
+    if m:
+        return f"    nc_print_i64((nc_i64)({m.group(1)}));"
+
+    # print_bool(expr) -> nc_print_bool(expr)
+    m = re.match(r"^print_bool\s*\((.+)\)\s*;?$", stripped)
+    if m:
+        return f"    nc_print_bool({m.group(1)});"
+
+    # exit(expr) -> nc_exit(expr)
+    m = re.match(r"^exit\s*\((.+)\)\s*;?$", stripped)
+    if m:
+        return f"    nc_exit((nc_i64)({m.group(1)}));"
+
+    # return expr
+    m = re.match(r"^return\s+(.+)$", stripped)
+    if m:
+        return f"    return (int)({m.group(1).rstrip(';')});"
+
+    if stripped == "return":
+        return "    return 0;"
+
+    raise ValueError(f"Fallback transpiler does not support statement: {stripped!r}")
+
+
+def fallback_transpile_nc_to_c(src_path: Path) -> str:
+    """Minimal fallback transpiler for freestanding #[no_heap] .nc smoke programs."""
+    text = src_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+
+    in_main = False
+    brace_depth = 0
+    body_stmts: list[str] = []
+
+    for raw in lines:
+        s = raw.strip()
+        if not in_main:
+            if s.startswith("mod ") or s.startswith("#[") or not s or s.startswith("//"):
+                continue
+            if re.match(r"^fn\s+main\s*\(\s*\)\s*(?:->\s*i64\s*)?(?:uses\s*\[[^\]]*\]\s*)?\{$", s):
+                in_main = True
+                brace_depth = 1
+                continue
+            raise ValueError(f"Fallback transpiler only supports a single `fn main()`: {s!r}")
+
+        if s == "}":
+            brace_depth -= 1
+            if brace_depth == 0:
+                in_main = False
+                break
+            continue
+
+        stmt = _translate_fallback_stmt(s)
+        if stmt:
+            body_stmts.append(stmt)
+
+    if not body_stmts:
+        body_stmts.append("    return 0;")
+
+    out = [
+        "/* Generated by tools/build_nc_user.py fallback transpiler",
+        f" * Source: {src_path.name}",
+        " * NOTE: Install `nc` on PATH for full `nc emit-c` compilation.",
+        " */",
+        '#include "nc_user_rt.h"',
+        "",
+        "int main(void) {",
+        *body_stmts,
+        "}",
+        "",
+    ]
+    return "\n".join(out)
+
+
+def verify_elf64_wx(elf_path: Path) -> None:
+    """Verify ELF64 magic and enforce W^X on all PT_LOAD program headers."""
+    data = elf_path.read_bytes()
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        raise RuntimeError(f"Output is not a valid ELF binary: {elf_path}")
+    ei_class = data[4]
+    ei_data = data[5]
+    if ei_class != 2 or ei_data != 1:
+        raise RuntimeError(f"Expected ELF64 little-endian binary: {elf_path}")
+
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    if e_phoff == 0 or e_phnum == 0 or e_phentsize < 56:
+        raise RuntimeError(f"ELF64 has no valid program headers: {elf_path}")
+
+    load_count = 0
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        if off + 56 > len(data):
+            raise RuntimeError(f"Truncated program header {i} in {elf_path}")
+        p_type, p_flags = struct.unpack_from("<II", data, off)
+        if p_type == PT_LOAD:
+            load_count += 1
+            if (p_flags & PF_W) and (p_flags & PF_X):
+                raise RuntimeError(
+                    f"W^X violation in {elf_path}: PT_LOAD[{i}] has flags=0x{p_flags:x} (RWX)"
+                )
+
+    if load_count == 0:
+        raise RuntimeError(f"ELF64 has no PT_LOAD segments: {elf_path}")
+
+
+def run_cmd(cmd: list[str]) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or proc.stdout.strip()
+        raise RuntimeError(f"Command failed ({' '.join(cmd)}):\n{msg}")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build a Nomancry (.nc) program into a W^X-compliant NC-OS Ring-3 ELF64 binary."
+    )
+    parser.add_argument("input", type=Path, help="Input .nc source file")
+    parser.add_argument(
+        "-o", "--out", type=Path, required=True, help="Output ELF64 path (or .c with --emit-c-only)"
+    )
+    parser.add_argument("--nc", default=None, help="Path to `nc` compiler binary (default: search PATH)")
+    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"), help="C compiler (default: gcc)")
+    parser.add_argument("--ld", default=os.environ.get("LD", "ld"), help="Linker (default: ld)")
+    parser.add_argument(
+        "--emit-c-only",
+        action="store_true",
+        help="Emit freestanding C99 source only without invoking cc/ld",
+    )
+    parser.add_argument(
+        "--keep-c",
+        action="store_true",
+        help="Keep intermediate generated C file next to the output binary",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    src_path = args.input.resolve()
+    if not src_path.is_file():
+        print(f"error: input file not found: {src_path}", file=sys.stderr)
+        return 1
+    if not USER_RT_HEADER.is_file():
+        print(f"error: missing runtime header: {USER_RT_HEADER}", file=sys.stderr)
+        return 1
+
+    nc_bin = find_nc_compiler(args.nc)
+    if nc_bin:
+        print(f"[build_nc_user] using `{nc_bin} emit-c` for {src_path.name}")
+        c_code = emit_c_with_nc(nc_bin, src_path)
+    else:
+        print(
+            "[build_nc_user] notice: `nc` compiler not found on PATH; "
+            "using built-in fallback transpiler for freestanding C output",
+            file=sys.stderr,
+        )
+        c_code = fallback_transpile_nc_to_c(src_path)
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.emit_c_only:
+        args.out.write_text(c_code, encoding="utf-8")
+        print(f"[build_nc_user] wrote freestanding C: {args.out}")
+        return 0
+
+    cc_bin = shutil.which(args.cc)
+    ld_bin = shutil.which(args.ld)
+    if not cc_bin or not ld_bin:
+        missing = [name for name, found in ((args.cc, cc_bin), (args.ld, ld_bin)) if not found]
+        print(
+            f"error: missing required toolchain binary: {', '.join(missing)}. "
+            "Re-run with --emit-c-only to generate the freestanding C source.",
+            file=sys.stderr,
+        )
+        return 1
+
+    with tempfile.TemporaryDirectory(prefix="nc_user_") as tmp:
+        tmp_dir = Path(tmp)
+        c_path = args.out.with_suffix(".c") if args.keep_c else tmp_dir / f"{src_path.stem}.c"
+        obj_path = tmp_dir / f"{src_path.stem}.o"
+        crt0_obj = tmp_dir / "crt0.o"
+
+        c_path.write_text(c_code, encoding="utf-8")
+
+        run_cmd([cc_bin, "-c", "-fno-pic", "-fno-pie", str(CRT0_PATH), "-o", str(crt0_obj)])
+        run_cmd(
+            [
+                cc_bin,
+                *USER_CFLAGS,
+                f"-I{USERLAND_DIR}",
+                "-c",
+                str(c_path),
+                "-o",
+                str(obj_path),
+            ]
+        )
+        run_cmd([ld_bin, *USER_LDFLAGS, "-o", str(args.out), str(crt0_obj), str(obj_path)])
+
+    verify_elf64_wx(args.out)
+    print(f"[build_nc_user] built W^X Ring-3 ELF64: {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

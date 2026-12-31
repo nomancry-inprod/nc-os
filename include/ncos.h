@@ -283,7 +283,7 @@ bool ipc_recv(uint32_t dst_pid, ipc_msg_t *out);
 void ipc_get_stats(ipc_stats_t *out);
 
 /* ---- In-Memory Virtual Filesystem (fs/ramfs.c) ---- */
-#define RAMFS_MAX_FILES    48
+#define RAMFS_MAX_FILES    56
 #define RAMFS_MAX_PATH     48
 #define RAMFS_MAX_CONTENT  4096
 
@@ -471,6 +471,12 @@ bool   ai_mem_load_disk(void);
 #define SYS_RENAME       35U
 #define SYS_GETPPID      36U
 #define SYS_PS           37U
+#define SYS_MEM_STATS    38U
+
+typedef struct {
+    uint64_t ram_used, ram_total;
+    uint64_t heap_used, heap_total;
+} ncos_mem_stats_t;
 
 typedef struct {
     uint32_t pid;
@@ -615,6 +621,7 @@ size_t   net_http_handle_request(const char *req, char *resp, size_t resp_cap);
 
 /* ---- Shell & Self-Test ---- */
 #ifndef NCOS_HOST_TEST
+void boot_log_show(void);
 void shell_run(void);
 void shell_exec_capture(const char *cmd_line, char *out_buf, size_t out_cap, size_t *out_len);
 bool kernel_run_selftest(void);

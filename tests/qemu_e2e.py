@@ -153,7 +153,10 @@ def main():
         boot_out = read_until(proc, "nc-os:/> ", timeout=20.0)
         assert "NC-OS v0.26.0 (x86_64 Bare-Metal AI Kernel)" in boot_out, boot_out
         assert "NC-OS v0.1.0" not in boot_out, boot_out
-        assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in boot_out, boot_out
+        assert "2048 sectors" in boot_out and "bootlog" in boot_out and "[init]" not in boot_out, boot_out
+        log = send_cmd(proc, "bootlog")
+        assert "[init] VirtIO-Blk PCI disk ready (sectors=2048)" in log, log
+        assert "[boot] multiboot_magic=" in log and "[init] Hardware interrupts enabled" in log, log
         print("[E2E Boot 1] Booted NC-OS v0.26.0 ISO + VirtIO-Blk (2048 sectors) cleanly!")
 
         out = send_cmd(proc, "uname")
@@ -339,6 +342,8 @@ def main():
         assert "/tmp" in out, out
         out = send_cmd(proc, "cd /")
         out = send_cmd(proc, "help")
+        assert "System & Scheduler" + " " * 20 + "Filesystem & Shell" in out, out
+        assert "bootlog" in out and "sysinfo" in out, out
         assert "pwd | cd | mkdir | ls [-a]" in out and "ring3 [hello|fsio|fault|brk|pipe|args|sleep|mp]" in out, out
 
         # v0.26.0: dynamic cwd prompt, echo, cp, mv, shell pipes (|) & redirection (>, >>)
@@ -451,9 +456,17 @@ def main():
         except urllib.error.HTTPError as err:
             assert err.code == 403, err.code
 
+        # v0.27.0: Verify POST /exec pipe capture (nested capture stack) + HTTP File API
+        st, j = http_post_json(http_port, "/exec", "uls /bin | uhead 5")
+        assert st == 200 and j.get("ok") is True and "sysinfo.elf" in j.get("output", "") and "[exec]" not in j.get("output", ""), (st, j)
+        st, j = http_post_json(http_port, "/file", "/tmp/http_api.txt\nhello_http_file\n")
+        assert st == 200 and j.get("ok") is True, (st, j)
+        st, j = http_get_json(http_port, "/file?p=/tmp/http_api.txt")
+        assert st == 200 and j.get("ok") is True and "hello_http_file" in j.get("content", ""), (st, j)
+
         out = send_cmd(proc, "net http")
-        assert "TCP port=8080 ip=10.0.2.15 handled=13" in out, out
-        print(f"[E2E Boot 1] Live Bare-Metal TCP:8080 HTTP/1.0 (GET /ui,/ps,/ls + POST /remember,/train,/exec + 403/404/405: 13/13 OK)!")
+        assert "TCP port=8080 ip=10.0.2.15 handled=16" in out, out
+        print(f"[E2E Boot 1] Live Bare-Metal TCP:8080 HTTP/1.0 (GET /ui,/ps,/ls,/file + POST /remember,/train,/exec(pipe),/file + 403/404/405: 16/16 OK)!")
 
         # v0.26.0: Real GCC-compiled Userland C ELF64 binaries in /bin/ & persisted to /mnt/ncfs
         out = send_cmd(proc, "ls /bin")
@@ -474,6 +487,15 @@ def main():
         out = send_cmd(proc, "cp /bin/sysinfo.elf /mnt/ncfs/sysinfo.elf")
         assert "[vfs] copied /bin/sysinfo.elf -> /mnt/ncfs/sysinfo.elf" in out, out
         # v0.26.0: Direct $PATH execution + Ring-3 AI/IPC syscalls (aiclient) + pipe integration
+        out = send_cmd(proc, "sysinfo")
+        for label in ("RAM (PMM)", "Heap"):
+            match = re.search(re.escape(label) + r" +\[([#+-]{24})\] (<1|\d+)%  (\d+) / (\d+) bytes", out)
+            assert match, out
+            bar, percent, used, total = match.groups()
+            used, total = int(used), int(total)
+            assert 0 <= used <= total and total > 0, out
+            assert percent == ("<1" if 0 < used * 100 < total else str(used * 100 // total)), out
+            assert bar.count("#") == used * 24 // total and bar.startswith("+") == (0 < used * 24 < total), out
         out = send_cmd(proc, "sysinfo hello_path")
         assert "[user-c/sysinfo] pid=" in out and "argc=2 arg1=hello_path" in out and "code=0" in out, out
         out = send_cmd(proc, "sysinfo hello_pipe | grep argc=2")
@@ -496,12 +518,14 @@ def main():
         assert "kcode=-9" in out and "exited cleanly with code=0" in out, out
 
         out = send_cmd(proc, "cat /etc/motd | ugrep Strict")
-        assert "[ugrep] Built from scratch in Strict ISO C99 + GAS Assembly." in out and "code=0" in out, out
+        assert "[ugrep] Built from scratch in Strict ISO C99 + GAS Assembly." in out and "[exec]" not in out, out
         out = send_cmd(proc, "sysinfo pipe_r3 | ugrep argc=2 > /tmp/ugrep_pipe.txt")
         out = send_cmd(proc, "cat /tmp/ugrep_pipe.txt")
         assert "[ugrep] [user-c/sysinfo]" in out and "arg1=pipe_r3" in out, out
         out = send_cmd(proc, "echo hello | ugrep nope_missing_404")
-        assert "exited cleanly with code=1" in out, out
+        assert "[exec]" not in out, out
+        out = send_cmd(proc, "echo $?")
+        assert "1" in out, out
 
         out = send_cmd(proc, "exec /bin/worker.elf sleep &")
         m_kill = re.search(r"\[job \d+\] started pid=(\d+)", out)
@@ -517,19 +541,19 @@ def main():
         assert m_u1 is not None and m_u1.group(1) == m_u0.group(1), (out_pmm0, out_pmm1)
         print("[E2E Boot 1] Ring-3 SYS_SPAWN/WAIT/IPC/KILL + stdin pipe ugrep + shell kill (0 PMM leaks) OK!")
 
-        # v0.26.0: Multi-stage Unix pipelines (3 stages mixing kernel + Ring-3 ugrep + Ring-3 uwc) + redirection
+        # v0.27.0: Multi-stage Unix pipelines with Clean Pipe Mode (no [exec] noise in pipes!)
         out = send_cmd(proc, "cat /etc/motd | ugrep Strict | uwc")
-        assert "[uwc] lines=2 words=" in out and "exited cleanly with code=0" in out, out
+        assert "[uwc] lines=1 words=" in out and "[exec]" not in out, out
         out = send_cmd(proc, "sysinfo multi_pipe | ugrep argc=2 | uwc > /tmp/uwc_pipe.txt")
         out = send_cmd(proc, "cat /tmp/uwc_pipe.txt")
-        assert "[uwc] lines=2 words=" in out and "bytes=" in out, out
-        print("[E2E Boot 1] 3-Stage Unix Pipeline (kernel | Ring-3 ugrep | Ring-3 uwc > file) OK!")
+        assert "[uwc] lines=1 words=" in out and "bytes=" in out, out
+        print("[E2E Boot 1] 3-Stage Unix Pipeline (Clean Pipe Mode: kernel | Ring-3 ugrep | Ring-3 uwc > file) OK!")
 
-        # v0.26.0: Ring-3 SYS_STAT/SYS_LISTDIR (/bin/uls.elf, /bin/ucat.elf) + Shell ;/&&/||/test/$?
+        # v0.27.0: Ring-3 SYS_STAT/SYS_LISTDIR (/bin/uls.elf, /bin/ucat.elf) + Shell ;/&&/||/test/$?
         out = send_cmd(proc, "uls /bin | ugrep .elf | uwc")
-        assert "[uwc] lines=20 words=" in out and "exited cleanly with code=0" in out, out
+        assert "[uwc] lines=21 words=" in out and "[exec]" not in out, out
         out = send_cmd(proc, "ucat /etc/motd | ugrep Strict")
-        assert "[ugrep] Built from scratch in Strict ISO C99 + GAS Assembly." in out and "code=0" in out, out
+        assert "[ugrep] Built from scratch in Strict ISO C99 + GAS Assembly." in out and "[exec]" not in out, out
         out = send_cmd(proc, "test -f /etc/motd && echo motd_ok || echo motd_bad")
         body_lines = "\n".join(out.splitlines()[1:])
         assert "motd_ok" in body_lines and "motd_bad" not in body_lines, out
@@ -607,16 +631,23 @@ def main():
         assert "exited cleanly with code=2" in out, out
         print("[E2E Boot 1] Quote-aware shell (single/double quotes) + Ring-3 SYS_TIME (udate) + SYS_RENAME (umv) OK!")
 
-        # v0.26.0: Ring-3 SYS_GETPPID/SYS_PS (/bin/ups.elf) + /bin/uhead.elf + /bin/ucp.elf
+        # v0.27.0: Ring-3 SYS_GETPPID/SYS_PS (/bin/ups.elf) + /bin/uhead.elf + /bin/ucp.elf + utail/usort/uuniq
         out = send_cmd(proc, "ups | ugrep watchdog")
-        assert "ai_watchdog" in out and "exited cleanly with code=0" in out, out
+        assert "ai_watchdog" in out and "[exec]" not in out, out
         out = send_cmd(proc, "ucat /etc/motd | uhead 2 | uwc")
-        assert "[uwc] lines=3 words=" in out and "exited cleanly with code=0" in out, out
+        assert "[uwc] lines=2 words=" in out and "[exec]" not in out, out
+        out = send_cmd(proc, "ucat /etc/motd | utail 1")
+        assert "Type 'help'" in out, out
+        out = send_cmd(proc, "echo zebra > /tmp/sort_in.txt")
+        out = send_cmd(proc, "echo apple >> /tmp/sort_in.txt")
+        out = send_cmd(proc, "echo apple >> /tmp/sort_in.txt")
+        out = send_cmd(proc, "usort /tmp/sort_in.txt | uuniq -c")
+        assert "2 apple" in out and "1 zebra" in out, out
         out = send_cmd(proc, "ucp /etc/motd /tmp/motd_ucp.txt")
         assert "[user-c/ucp] copied 163 bytes" in out and "exited cleanly with code=0" in out, out
         out = send_cmd(proc, "ucat /tmp/motd_ucp.txt | ugrep Strict")
         assert "Strict ISO C99 + GAS Assembly" in out, out
-        print("[E2E Boot 1] Ring-3 ups (SYS_PS) + uhead (3-stage Ring-3 pipe) + ucp (POSIX copy) OK!")
+        print("[E2E Boot 1] Ring-3 ups/uhead/ucp/utail/usort/uuniq (21 GCC binaries, Clean Pipe Mode) OK!")
 
         send_cmd(proc, "halt", wait_prompt=False)
         rc = proc.wait(timeout=10.0)
@@ -629,7 +660,9 @@ def main():
     try:
         boot_out = read_until(proc2, "nc-os:/> ", timeout=20.0)
         assert "NC-OS v0.26.0" in boot_out, boot_out
-        assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in boot_out, boot_out
+        assert "NCFS  mounted" in re.sub(r"\x1b\[[0-9;]*m", "", boot_out) and "[init]" not in boot_out, boot_out
+        log = send_cmd(proc2, "bootlog")
+        assert "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)" in log, log
         print("[E2E Boot 2] Cold-booted fresh QEMU instance with same VirtIO disk!")
 
         out = send_cmd(proc2, "disk read 2")
@@ -656,7 +689,7 @@ def main():
         assert "[user-c/sysinfo] pid=" in out and "arg1=persisted_gcc" in out and "code=0" in out, out
         print("[E2E Boot 2] Persisted Ring-3 ELF64 'probe.elf' + POSIX 'fsio.elf' executed directly from NCFS disk after cold reboot!")
 
-        assert "[init] AI vector RAG memory auto-loaded (4 facts, CRC32 OK)" in boot_out, boot_out
+        assert "[init] AI vector RAG memory auto-loaded (4 facts, CRC32 OK)" in log, log
         out = send_cmd(proc2, "ai recall int 0x80 syscalls")
         assert "ncos uses int 0x80 syscalls" in out, out
         out = send_cmd(proc2, "ai recall http post rag fact")

@@ -42,6 +42,12 @@
 #define SYS_RENAME       35U
 #define SYS_GETPPID      36U
 #define SYS_PS           37U
+#define SYS_MEM_STATS    38U
+
+typedef struct {
+    uint64_t ram_used, ram_total;
+    uint64_t heap_used, heap_total;
+} ncos_mem_stats_t;
 
 typedef struct {
     uint32_t pid;
@@ -174,6 +180,10 @@ static inline int64_t  sys_rename(const char *src, const char *dst) {
 static inline uint64_t sys_getppid(void) {
     return ncos_syscall0(SYS_GETPPID);
 }
+static inline int64_t sys_mem_stats(ncos_mem_stats_t *out) {
+    return (int64_t)ncos_syscall1(SYS_MEM_STATS, (uint64_t)(uintptr_t)out);
+}
+
 static inline int64_t  sys_ps(ncos_proc_info_t *out, size_t max_items) {
     return (int64_t)ncos_syscall2(SYS_PS, (uint64_t)(uintptr_t)out, (uint64_t)max_items);
 }

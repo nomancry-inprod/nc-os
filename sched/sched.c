@@ -3,8 +3,8 @@
 
 #ifndef NCOS_HOST_TEST
 
-#define TASK_STACK_SIZE     8192U
-#define TASK_IRQ_STACK_SIZE 4096U
+#define TASK_STACK_SIZE     16384U
+#define TASK_IRQ_STACK_SIZE 8192U
 #define SCHED_QUANTUM       5U /* 5 PIT ticks = 50 ms */
 
 extern void ctx_switch(uint64_t **old_rsp, uint64_t *new_rsp);

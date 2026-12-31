@@ -1,4 +1,5 @@
 #include "ncos.h"
+#include "http_ui.h"
 
 /*
  * NC-OS Bare-Metal Ethernet + ARP + IPv4 + ICMP + UDP + AI-RPC Stack
@@ -754,6 +755,22 @@ static void trim_http_body(const char *src, char *dst, size_t cap) {
     dst[len] = '\0';
 }
 
+static bool is_safe_http_path(const char *p) {
+    size_t i;
+    if (!p || p[0] != '/' || p[1] == '\0') {
+        return false;
+    }
+    for (i = 0U; p[i] != '\0'; i++) {
+        if (i + 1U >= RAMFS_MAX_PATH) {
+            return false;
+        }
+        if (p[i] == '.' && p[i + 1U] == '.') {
+            return false;
+        }
+    }
+    return true;
+}
+
 size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
     char path[192];
     char body[1220];
@@ -845,42 +862,40 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
             pos = append_str(body, sizeof(body), pos, "\"}\n");
             return build_http_json(resp, resp_cap, "200 OK", body);
         }
+        if (kstrcmp(path, "/file") == 0) {
+            char fpath[RAMFS_MAX_PATH];
+            const char *nl = req_body;
+            size_t plen = 0U;
+            while (*nl != '\0' && *nl != '\n' && *nl != '\r' && plen + 1U < sizeof(fpath)) {
+                fpath[plen++] = *nl++;
+            }
+            fpath[plen] = '\0';
+            if (*nl == '\r') {
+                nl++;
+            }
+            if (*nl == '\n') {
+                nl++;
+            }
+            if (!is_safe_http_path(fpath) || ramfs_is_dir(fpath)) {
+                return build_http_json(resp, resp_cap, "400 Bad Request",
+                                       "{\"ok\":false,\"error\":\"invalid_path\"}\n");
+            }
+            if (!ramfs_write(fpath, nl, kstrlen(nl), false)) {
+                return build_http_json(resp, resp_cap, "400 Bad Request",
+                                       "{\"ok\":false,\"error\":\"write_failed\"}\n");
+            }
+            pos = append_str(body, sizeof(body), pos, "{\"ok\":true,\"path\":\"");
+            pos = append_json_safe(body, sizeof(body), pos, fpath);
+            pos = append_str(body, sizeof(body), pos, "\"}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
         return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
     }
 
     if (kstrcmp(path, "/ui") == 0) {
-        kheap_stats_t hs;
-        pmm_stats_t ps;
-        kheap_get_stats(&hs);
-        pmm_get_stats(&ps);
-        pos = append_str(body, sizeof(body), pos,
-            "<!doctype html><html><head><meta charset=utf-8><title>NC-OS v" NCOS_VERSION "</title>"
-            "<style>body{font-family:monospace;background:#0d1117;color:#c9d1d9;margin:2rem}"
-            "h1{color:#58a6ff}.k{color:#7ee787}a{color:#79c0ff}</style></head><body>"
-            "<h1>NC-OS v" NCOS_VERSION " (" NCOS_ARCH " Bare-Metal AI Kernel)</h1><ul>");
-#ifndef NCOS_HOST_TEST
-        pos = append_str(body, sizeof(body), pos, "<li>Uptime: <span class=k>");
-        pos = append_u64(body, sizeof(body), pos, pit_uptime_ms());
-        pos = append_str(body, sizeof(body), pos, " ms</span> | Tasks: <span class=k>");
-        pos = append_u64(body, sizeof(body), pos, (uint64_t)sched_active_count());
-        pos = append_str(body, sizeof(body), pos, "</span> | Preempt SW: <span class=k>");
-        pos = append_u64(body, sizeof(body), pos, sched_preempt_switches());
-        pos = append_str(body, sizeof(body), pos, "</span></li>");
-#endif
-        pos = append_str(body, sizeof(body), pos, "<li>KHeap Used: <span class=k>");
-        pos = append_u64(body, sizeof(body), pos, (uint64_t)hs.used_bytes);
-        pos = append_str(body, sizeof(body), pos, " B</span> | PMM Free: <span class=k>");
-        pos = append_u64(body, sizeof(body), pos, (uint64_t)ps.free_pages);
-        pos = append_str(body, sizeof(body), pos, " pages</span> | RAG Facts: <span class=k>");
-        pos = append_u64(body, sizeof(body), pos, (uint64_t)ai_mem_count());
-        pos = append_str(body, sizeof(body), pos,
-            "</span></li></ul><p>API: <a href=/status>/status</a> | "
-            "<a href=/ps>/ps</a> | <a href=/ls>/ls</a> | "
-            "<a href=/ask?q=check+memory>/ask</a> | <a href=/xform?q=bare+metal+ai>/xform</a></p>"
-            "<form onsubmit=\"fetch('/exec',{method:'POST',body:c.value}).then(r=>r.json()).then(d=>o.textContent=d.output||d.error);return false\">"
-            "<input id=c size=40 value='uname' style='background:#161b22;color:#7ee787;border:1px solid #30363d;padding:4px'>"
-            "<button>Run</button></form><pre id=o style='background:#161b22;padding:8px;border:1px solid #30363d'></pre></body></html>\n");
-        return build_http_response(resp, resp_cap, "200 OK", "text/html; charset=utf-8", body);
+        return build_http_response(resp, resp_cap, "200 OK",
+                                   "text/html; charset=utf-8",
+                                   NCOS_HTTP_UI_HTML);
     }
 
     if (kstrcmp(path, "/") == 0 || kstrcmp(path, "/status") == 0) {
@@ -957,6 +972,28 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
             emitted++;
         }
         pos = append_str(body, sizeof(body), pos, "]}\n");
+        return build_http_json(resp, resp_cap, "200 OK", body);
+    }
+
+    if (kstrncmp(path, "/file?p=", 8U) == 0) {
+        char fpath[RAMFS_MAX_PATH];
+        char fbuf[512];
+        size_t flen = 0U;
+        url_decode(path + 8U, fpath, sizeof(fpath));
+        if (!is_safe_http_path(fpath)) {
+            return build_http_json(resp, resp_cap, "400 Bad Request",
+                                   "{\"ok\":false,\"error\":\"invalid_path\"}\n");
+        }
+        if (!ramfs_read(fpath, fbuf, sizeof(fbuf) - 1U, &flen)) {
+            return build_http_json(resp, resp_cap, "404 Not Found",
+                                   "{\"ok\":false,\"error\":\"not_found\"}\n");
+        }
+        fbuf[flen] = '\0';
+        pos = append_str(body, sizeof(body), pos, "{\"ok\":true,\"path\":\"");
+        pos = append_json_safe(body, sizeof(body), pos, fpath);
+        pos = append_str(body, sizeof(body), pos, "\",\"content\":\"");
+        pos = append_json_safe(body, sizeof(body), pos, fbuf);
+        pos = append_str(body, sizeof(body), pos, "\"}\n");
         return build_http_json(resp, resp_cap, "200 OK", body);
     }
 

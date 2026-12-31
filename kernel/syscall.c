@@ -496,6 +496,21 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg0, uint64_t arg1, uint64_t a
         }
         case SYS_GETPPID:
             return (uint64_t)sched_current_ppid();
+        case SYS_MEM_STATS: {
+            ncos_mem_stats_t *out = (ncos_mem_stats_t *)(uintptr_t)arg0;
+            pmm_stats_t pages;
+            kheap_stats_t heap;
+            if (!out || (is_user && !vmm_is_user_range_space(cur_vmm, arg0, sizeof(*out), true))) {
+                return SYS_EFAULT;
+            }
+            pmm_get_stats(&pages);
+            kheap_get_stats(&heap);
+            out->ram_used = pages.used_pages * PMM_PAGE_SIZE;
+            out->ram_total = pages.total_pages * PMM_PAGE_SIZE;
+            out->heap_used = heap.used_bytes;
+            out->heap_total = heap.total_bytes;
+            return 0U;
+        }
         case SYS_PS: {
             size_t max_items = (size_t)arg1;
             task_info_t klist[SCHED_MAX_TASKS];
