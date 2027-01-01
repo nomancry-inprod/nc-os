@@ -193,6 +193,7 @@ static bool is_env_char(char c) {
 }
 
 static int64_t g_last_exit_code = 0;
+static bool    g_in_pipe_capture = false;
 
 static void expand_env_vars(const char *src, char *dst, size_t cap) {
     size_t i = 0U;
@@ -1608,15 +1609,17 @@ static void cmd_exec(const char *args) {
     vmm_destroy_user_space(&uspace);
 
     g_last_exit_code = rc;
-    kputs("[exec] ");
-    kputs(fname);
-    kputs(" cr3=");
-    kprint_hex(ucr3);
-    kputs(" vaddr=");
-    kprint_hex(entry);
-    kputs(" exited cleanly with code=");
-    kprint_i64(rc);
-    kputs("\n");
+    if (!g_in_pipe_capture) {
+        kputs("[exec] ");
+        kputs(fname);
+        kputs(" cr3=");
+        kprint_hex(ucr3);
+        kputs(" vaddr=");
+        kprint_hex(entry);
+        kputs(" exited cleanly with code=");
+        kprint_i64(rc);
+        kputs("\n");
+    }
 }
 
 static bool vfs_exists_file(const char *path) {
@@ -2697,16 +2700,20 @@ static void execute_pipeline_or_cmd(const char *line) {
             }
 
             if (!is_last) {
+                g_in_pipe_capture = true;
                 console_capture_begin(out_buf, sizeof(g_pipe_buf), &out_len);
                 execute_single_cmd(stages[s]);
                 console_capture_end();
+                g_in_pipe_capture = false;
                 cur_in = out_buf;
                 cur_in_len = out_len;
             } else if (has_redir) {
                 size_t rlen = 0U;
+                g_in_pipe_capture = true;
                 console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
                 execute_single_cmd(stages[s]);
                 console_capture_end();
+                g_in_pipe_capture = false;
                 g_stdin_active = false;
                 g_stdin_buf = NULL;
                 g_stdin_len = 0U;
@@ -2723,9 +2730,11 @@ static void execute_pipeline_or_cmd(const char *line) {
 
     if (has_redir) {
         size_t rlen = 0U;
+        g_in_pipe_capture = true;
         console_capture_begin(g_redir_buf, sizeof(g_redir_buf), &rlen);
         execute_single_cmd(work);
         console_capture_end();
+        g_in_pipe_capture = false;
         write_redirect_output(redir_target, redir_append, g_redir_buf, rlen);
         return;
     }
@@ -2926,7 +2935,7 @@ static void shell_replace_line(char *line, size_t *len, const char *replacement)
 static void shell_try_tab_complete(char *line, size_t *len) {
     static const char *const cmds[] = {
         "help", "uname", "uptime", "date", "mem", "pmm", "ps", "top",
-        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "udate", "umv", "ups", "uhead", "ucp", "sleep", "if", "for",
+        "spawn", "kill", "yield", "ipc", "pwd", "cd", "mkdir", "ls", "cat", "write", "cp", "mv", "rm", "echo", "grep", "wc", "sh", "env", "export", "unset", "jobs", "wait", "sysinfo", "heapdemo", "aiclient", "test", "spawndemo", "worker", "ugrep", "uwc", "uls", "ucat", "shmdemo", "usig", "ufsmgr", "ummap", "udate", "umv", "ups", "uhead", "ucp", "utail", "usort", "sleep", "if", "for",
         "disk", "ncfs", "net", "ring3", "preempt", "mkbin", "exec",
         "ai", "history", "selftest", "reboot", "halt"
     };

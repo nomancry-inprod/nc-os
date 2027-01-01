@@ -70,6 +70,8 @@ void ramfs_init(void) {
     ramfs_write("/bin/ups.elf", (const char *)g_user_bin_ups, g_user_bin_ups_len, true);
     ramfs_write("/bin/uhead.elf", (const char *)g_user_bin_uhead, g_user_bin_uhead_len, true);
     ramfs_write("/bin/ucp.elf", (const char *)g_user_bin_ucp, g_user_bin_ucp_len, true);
+    ramfs_write("/bin/utail.elf", (const char *)g_user_bin_utail, g_user_bin_utail_len, true);
+    ramfs_write("/bin/usort.elf", (const char *)g_user_bin_usort, g_user_bin_usort_len, true);
 }
 
 bool ramfs_mkdir(const char *path) {

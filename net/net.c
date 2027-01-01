@@ -845,7 +845,53 @@ size_t net_http_handle_request(const char *req, char *resp, size_t resp_cap) {
             pos = append_str(body, sizeof(body), pos, "\"}\n");
             return build_http_json(resp, resp_cap, "200 OK", body);
         }
+        if (kstrncmp(path, "/file?p=", 8U) == 0) {
+            char fpath[RAMFS_MAX_PATH];
+            size_t blen;
+            url_decode(path + 8U, fpath, sizeof(fpath));
+            if (fpath[0] != '/') {
+                return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"invalid_path\"}\n");
+            }
+            blen = kstrlen(req_body);
+            if (kstrncmp(fpath, "/mnt/ncfs/", 10U) == 0) {
+                if (!ncfs_is_mounted() || !ncfs_write(fpath + 10U, (const uint8_t *)req_body, blen)) {
+                    return build_http_json(resp, resp_cap, "403 Forbidden", "{\"error\":\"write_failed\"}\n");
+                }
+            } else {
+                ramfs_stat_t st;
+                if (ramfs_stat(fpath, &st) && (st.readonly || st.is_dir)) {
+                    return build_http_json(resp, resp_cap, "403 Forbidden", "{\"error\":\"readonly\"}\n");
+                }
+                if (!ramfs_write(fpath, req_body, blen, false)) {
+                    return build_http_json(resp, resp_cap, "403 Forbidden", "{\"error\":\"write_failed\"}\n");
+                }
+            }
+            pos = append_str(body, sizeof(body), pos, "{\"written\":true,\"bytes\":");
+            pos = append_u64(body, sizeof(body), pos, (uint64_t)blen);
+            pos = append_str(body, sizeof(body), pos, "}\n");
+            return build_http_json(resp, resp_cap, "200 OK", body);
+        }
         return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
+    }
+
+    if (kstrncmp(path, "/file?p=", 8U) == 0) {
+        char fpath[RAMFS_MAX_PATH];
+        size_t flen = 0U;
+        url_decode(path + 8U, fpath, sizeof(fpath));
+        if (fpath[0] != '/') {
+            return build_http_json(resp, resp_cap, "400 Bad Request", "{\"error\":\"invalid_path\"}\n");
+        }
+        if (kstrncmp(fpath, "/mnt/ncfs/", 10U) == 0) {
+            if (!ncfs_is_mounted() || !ncfs_read(fpath + 10U, (uint8_t *)body, sizeof(body) - 1U, &flen)) {
+                return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
+            }
+        } else {
+            if (!ramfs_read(fpath, body, sizeof(body) - 1U, &flen)) {
+                return build_http_json(resp, resp_cap, "404 Not Found", "{\"error\":\"not_found\"}\n");
+            }
+        }
+        body[flen] = '\0';
+        return build_http_response(resp, resp_cap, "200 OK", "text/plain; charset=utf-8", body);
     }
 
     if (kstrcmp(path, "/ui") == 0) {

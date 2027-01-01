@@ -315,6 +315,12 @@ int64_t fd_open(const char *path, uint32_t flags) {
         if (real_path[0] == '\0' || kstrlen(real_path) >= NCFS_NAME_MAX) {
             return -1;
         }
+    } else if (kstrncmp(path, "/mnt/ncfs/", 10U) == 0) {
+        is_ncfs = true;
+        real_path = path + 10U;
+        if (real_path[0] == '\0' || kstrlen(real_path) >= NCFS_NAME_MAX) {
+            return -1;
+        }
     } else if (path[0] != '/' || kstrlen(path) >= RAMFS_MAX_PATH || ramfs_is_dir(path)) {
         return -1;
     }

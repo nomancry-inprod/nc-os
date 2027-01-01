@@ -370,7 +370,7 @@ static void test_elf64_and_net(void) {
 
         /* AI-RPC command handler checks */
         assert(net_rpc_handle_command("PING", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.26.0", 18U) == 0);
+        assert(kstrncmp(rpc_resp, "PONG NC-OS v0.27.0", 18U) == 0);
 
         assert(net_rpc_handle_command("ASK check memory heap", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "INTENT=MEM_DIAG", 15U) == 0);
@@ -387,7 +387,7 @@ static void test_elf64_and_net(void) {
         assert(kstrncmp(rpc_resp, "HEADS=2 H0=", 11U) == 0);
 
         assert(net_rpc_handle_command("STATUS", rpc_resp, sizeof(rpc_resp)) > 0U);
-        assert(kstrncmp(rpc_resp, "NC-OS v0.26.0", 13U) == 0);
+        assert(kstrncmp(rpc_resp, "NC-OS v0.27.0", 13U) == 0);
 
         assert(net_rpc_handle_command("BOGUS_CMD", rpc_resp, sizeof(rpc_resp)) > 0U);
         assert(kstrncmp(rpc_resp, "ERR unknown", 11U) == 0);
@@ -613,7 +613,7 @@ static void test_wx_and_posix_fd(void) {
 
         hlen = net_http_handle_request("GET /ui HTTP/1.0\r\nHost: localhost\r\n\r\n", hresp, sizeof(hresp));
         assert(hlen > 0U && strstr(hresp, "200 OK") != NULL);
-        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.26.0") != NULL && strstr(hresp, "fetch('/exec'") != NULL);
+        assert(strstr(hresp, "text/html") != NULL && strstr(hresp, "NC-OS v0.27.0") != NULL && strstr(hresp, "fetch('/exec'") != NULL);
 
         hlen = net_http_handle_request(
             "POST /remember HTTP/1.0\r\nContent-Length: 27\r\n\r\nhttp_post_fact_alpha_vector",
@@ -807,6 +807,18 @@ static void test_wx_and_posix_fd(void) {
                     assert(hl2 > 0U && strstr(hresp2, "403 Forbidden") != NULL);
                     hl2 = net_http_handle_request("POST /exec HTTP/1.0\r\nContent-Length: 0\r\n\r\n", hresp2, sizeof(hresp2));
                     assert(hl2 > 0U && strstr(hresp2, "400 Bad Request") != NULL);
+
+                    /* HTTP GET/POST /file?p=... (200 OK, 403 readonly, 404 missing) */
+                    hl2 = net_http_handle_request("GET /file?p=/etc/motd HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "NC-OS v0.27.0") != NULL);
+                    hl2 = net_http_handle_request("POST /file?p=/tmp/http_f.txt HTTP/1.0\r\nContent-Length: 12\r\n\r\nHTTP_FILE_OK", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "\"written\":true") != NULL);
+                    hl2 = net_http_handle_request("GET /file?p=/tmp/http_f.txt HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "200 OK") != NULL && strstr(hresp2, "HTTP_FILE_OK") != NULL);
+                    hl2 = net_http_handle_request("POST /file?p=/etc/motd HTTP/1.0\r\nContent-Length: 4\r\n\r\nnope", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "403 Forbidden") != NULL);
+                    hl2 = net_http_handle_request("GET /file?p=/no/such/file HTTP/1.0\r\n\r\n", hresp2, sizeof(hresp2));
+                    assert(hl2 > 0U && strstr(hresp2, "404 Not Found") != NULL);
 
                     /* 12. Anonymous Ring-3 vmm_mmap / vmm_munmap (positive + negative + 0 PMM leaks) */
                     {
