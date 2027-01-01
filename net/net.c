@@ -1238,9 +1238,109 @@ void net_rpc_poll_once(void) {
     }
 }
 
+static uint8_t gw_mac[6];
+
+static bool resolve_gateway(const uint8_t my_mac[6]) {
+    static bool have_gw_mac = false;
+    uint8_t tx[128], rx[1600];
+    size_t tx_len, rx_len;
+    if (!have_gw_mac) {
+        uint64_t arp_start = pit_uptime_ms();
+        tx_len = net_build_arp_request(tx, sizeof(tx), my_mac, g_guest_ip, g_gw_ip);
+        if (!virtio_net_send(tx, tx_len)) {
+            return false;
+        }
+        while (pit_uptime_ms() - arp_start < 2000U) {
+            if (virtio_net_poll_recv(rx, sizeof(rx), &rx_len)) {
+                if (net_parse_arp_reply(rx, rx_len, g_gw_ip, gw_mac)) {
+                    have_gw_mac = true;
+                    break;
+                }
+            }
+            sched_yield();
+        }
+        if (!have_gw_mac) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool client_send(uint16_t local, uint16_t port, uint32_t seq, uint32_t ack,
+                        uint8_t flags, const char *data, size_t len) {
+    uint8_t mac[6], frame[1514];
+    virtio_net_get_mac(mac);
+    size_t n = net_build_tcp(frame, sizeof(frame), mac, gw_mac, g_guest_ip, g_gw_ip,
+                             local, port, seq, ack, flags, (const uint8_t *)data, len);
+    return n && virtio_net_send(frame, n);
+}
+
+static const char *gateway_exchange(uint16_t port, const char *request, size_t len,
+                                    char *reply, size_t capacity) {
+    static uint16_t next_port = 49152U;
+    static uint8_t frame[1600];
+    static net_tcp_packet_t packet;
+    uint8_t mac[6];
+    uint16_t local = next_port++;
+    uint32_t seq = (uint32_t)pit_ticks() + local;
+    uint32_t ack = 0U;
+    size_t used = 0U, received;
+    bool connected = false;
+    if (!next_port) next_port = 49152U;
+    virtio_net_get_mac(mac);
+    if (!resolve_gateway(mac)) return "gateway unreachable";
+    if (!client_send(local, port, seq++, 0U, TCP_FLAG_SYN, NULL, 0U)) return "send failed";
+
+    uint64_t start = pit_uptime_ms();
+    while (pit_uptime_ms() - start < 30000U) {
+        sched_yield();
+        if (!virtio_net_poll_recv(frame, sizeof(frame), &received) ||
+            !net_parse_tcp(frame, received, g_guest_ip, local, &packet) ||
+            packet.src_port != port || kmemcmp(packet.src_ip, g_gw_ip, 4U)) continue;
+        if (packet.flags & TCP_FLAG_RST) return "connection reset";
+        if (!(packet.flags & TCP_FLAG_ACK) || packet.ack != seq) continue;
+        if (!connected) {
+            if (!(packet.flags & TCP_FLAG_SYN)) continue;
+            ack = packet.seq + 1U;
+            if (!client_send(local, port, seq, ack, TCP_FLAG_ACK | TCP_FLAG_PSH,
+                             request, len)) return "request send failed";
+            seq += (uint32_t)len;
+            connected = true;
+            continue;
+        }
+        if (!packet.payload_len && !(packet.flags & TCP_FLAG_FIN)) continue;
+        /* Only consume contiguous bytes. Re-ACK gaps and duplicate segments. */
+        if (packet.seq == ack) {
+            if (packet.payload_len >= capacity - used) {
+                client_send(local, port, seq, ack, TCP_FLAG_RST | TCP_FLAG_ACK, NULL, 0U);
+                return "reply too large";
+            }
+            kmemcpy(reply + used, packet.payload, packet.payload_len);
+            used += packet.payload_len;
+            ack += (uint32_t)packet.payload_len;
+            if (packet.flags & TCP_FLAG_FIN) {
+                reply[used] = 0;
+                client_send(local, port, seq, ack + 1U, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0U);
+                return NULL;
+            }
+        }
+        if (!client_send(local, port, seq, ack, TCP_FLAG_ACK, NULL, 0U)) return "ACK failed";
+    }
+    client_send(local, port, seq, ack, TCP_FLAG_RST | TCP_FLAG_ACK, NULL, 0U);
+    return "timeout";
+}
+
+const char *net_gateway_request(uint16_t port, const char *request, size_t len,
+                                char *reply, size_t capacity) {
+    if (!virtio_net_ready() || g_net_sync_busy) return "network unavailable";
+    g_net_sync_busy = true;
+    const char *error = gateway_exchange(port, request, len, reply, capacity);
+    g_net_sync_busy = false;
+    return error;
+}
+
 bool net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms) {
-    static uint8_t gw_mac[6];
-    static bool    have_gw_mac = false;
     uint8_t my_mac[6];
     uint8_t tx[128];
     uint8_t rx[1600];
@@ -1254,28 +1354,10 @@ bool net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms) {
     g_net_sync_busy = true;
     virtio_net_get_mac(my_mac);
 
-    if (!have_gw_mac) {
-        uint64_t arp_start = pit_uptime_ms();
-        tx_len = net_build_arp_request(tx, sizeof(tx), my_mac, g_guest_ip, g_gw_ip);
-        if (!virtio_net_send(tx, tx_len)) {
-            g_net_sync_busy = false;
-            return false;
-        }
-        while (pit_uptime_ms() - arp_start < 2000U) {
-            if (virtio_net_poll_recv(rx, sizeof(rx), &rx_len)) {
-                if (net_parse_arp_reply(rx, rx_len, g_gw_ip, gw_mac)) {
-                    have_gw_mac = true;
-                    break;
-                }
-            }
-            sched_yield();
-        }
-        if (!have_gw_mac) {
-            g_net_sync_busy = false;
-            return false;
-        }
+    if (!resolve_gateway(my_mac)) {
+        g_net_sync_busy = false;
+        return false;
     }
-
     start_ms = pit_uptime_ms();
     tx_len = net_build_icmp_echo(tx, sizeof(tx), my_mac, gw_mac, g_guest_ip, g_gw_ip, 0x4E43U, seq);
     if (!virtio_net_send(tx, tx_len)) {

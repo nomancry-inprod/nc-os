@@ -66,6 +66,7 @@ static bool vmm_alloc_tables(vmm_space_t *out) {
     pml4[0] = ((uint64_t)(uintptr_t)pdpt & PTE_ADDR_MSK) | PTE_DIR_U;
 #ifndef NCOS_HOST_TEST
     pdpt[0] = pdpt_table[0];
+    pdpt[4] = pdpt_table[4]; /* supervisor-only devices */
 #endif
     pdpt[1] = ((uint64_t)(uintptr_t)pd & PTE_ADDR_MSK) | PTE_DIR_U;
     pd[0]   = ((uint64_t)(uintptr_t)pt & PTE_ADDR_MSK) | PTE_DIR_U;

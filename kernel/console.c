@@ -1,5 +1,7 @@
 #include "ncos.h"
 #include "io.h"
+#include "fb.h"
+#include "platform.h"
 
 #define CONSOLE_CAP_STACK_MAX 4U
 
@@ -57,7 +59,8 @@ void kputc(char c) {
         return;
     }
     serial_putc(c);
-    vga_putc(c);
+    if (fb_ready()) fb_console(c);
+    else vga_putc(c);
 }
 
 void kputs(const char *s) {
@@ -124,6 +127,8 @@ char kgetc_blocking(void) {
         if (serial_has_char()) {
             return serial_getc_nonblock();
         }
+        char key = usb_key();
+        if (key) return key;
         if (kbd_has_char()) {
             return kbd_getc_nonblock();
         }
@@ -134,9 +139,10 @@ char kgetc_blocking(void) {
 
 void arch_shutdown_qemu(uint32_t exit_code) {
     kputs("[nc-os] halting system cleanly...\n");
-    outl(0xF4U, exit_code);
-    /* ACPI shutdown fallback for QEMU */
-    __asm__ __volatile__("outw %0, %1" : : "a"((uint16_t)0x2000U), "Nd"((uint16_t)0x604U));
+    if (!nvme_flush()) kputs("[nvme] flush error\n");
+    outl(0xf4U, exit_code);
+    platform_shutdown();
+    kputs("[power] safe to switch off manually\n");
     for (;;) {
         cpu_cli();
         cpu_hlt();
@@ -144,7 +150,9 @@ void arch_shutdown_qemu(uint32_t exit_code) {
 }
 
 void arch_reboot(void) {
-    kputs("[nc-os] rebooting via 8042 keyboard controller...\n");
+    kputs("[nc-os] rebooting...\n");
+    (void)nvme_flush();
+    platform_reset();
     outb(0x64U, 0xFEU);
     for (;;) {
         cpu_cli();

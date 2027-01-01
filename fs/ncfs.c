@@ -1,3 +1,4 @@
+#include "system_disk.h"
 #include "ncos.h"
 
 /*
@@ -121,6 +122,7 @@ bool ncfs_mount(void) {
 }
 
 bool ncfs_format(void) {
+    if (system_disk_active()) return false;
     if (!g_ops.write_sector) {
         return false;
     }
@@ -133,10 +135,23 @@ bool ncfs_format(void) {
 }
 
 bool ncfs_is_mounted(void) {
+    if (system_disk_active()) return true;
     return g_mounted;
 }
 
+static bool volume_path(const char *name, char *path) {
+    if (!ncfs_name_valid(name)) return false;
+    kstrncpy(path, "/mnt/ncfs/", RAMFS_MAX_PATH);
+    kstrncpy(path + 10, name, RAMFS_MAX_PATH - 10U);
+    return true;
+}
+
 bool ncfs_write(const char *name, const uint8_t *data, size_t len) {
+    if (system_disk_active()) {
+        char path[RAMFS_MAX_PATH];
+        return !system_disk_readonly() && volume_path(name, path) &&
+               len <= NCFS_MAX_FILE_BYTES && ncfs2_write_file(path, data, (uint32_t)len);
+    }
     size_t i;
     int slot = -1;
     uint64_t base_sec;
@@ -187,6 +202,14 @@ bool ncfs_write(const char *name, const uint8_t *data, size_t len) {
 }
 
 bool ncfs_read(const char *name, uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+    if (system_disk_active()) {
+        char path[RAMFS_MAX_PATH];
+        uint32_t length;
+        if (!volume_path(name, path) || !ncfs2_read_file(path, out_buf, (uint32_t)out_cap, &length))
+            return false;
+        if (out_len) *out_len = length;
+        return true;
+    }
     size_t i;
     int slot = -1;
     uint64_t base_sec;
@@ -236,6 +259,10 @@ bool ncfs_read(const char *name, uint8_t *out_buf, size_t out_cap, size_t *out_l
 }
 
 bool ncfs_delete(const char *name) {
+    if (system_disk_active()) {
+        char path[RAMFS_MAX_PATH];
+        return !system_disk_readonly() && volume_path(name, path) && ncfs2_unlink(path);
+    }
     size_t i;
     if (!g_mounted || !ncfs_name_valid(name)) {
         return false;
@@ -250,6 +277,16 @@ bool ncfs_delete(const char *name) {
 }
 
 size_t ncfs_list(ncfs_stat_t *out, size_t max_items) {
+    if (system_disk_active()) {
+        ramfs_stat_t items[NCFS_MAX_FILES];
+        if (!out) return 0;
+        size_t n = ncfs2_list("/mnt/ncfs", items, max_items < NCFS_MAX_FILES ? max_items : NCFS_MAX_FILES);
+        for (size_t j = 0; j < n; ++j) {
+            kstrncpy(out[j].name, items[j].path + 10, NCFS_NAME_MAX);
+            out[j].size = items[j].size;
+        }
+        return n;
+    }
     size_t count = 0U;
     size_t i;
     if (!g_mounted || !out || max_items == 0U) {

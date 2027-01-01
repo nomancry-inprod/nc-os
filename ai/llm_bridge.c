@@ -239,8 +239,8 @@ bool llm_extract_response(const char *http_resp, char *out, size_t out_cap) {
                             }
                         }
                         if (opos + 1U >= out_cap) {
-                            out[opos] = '\0';
-                            return true;
+                            out[0] = '\0';
+                            return false;
                         }
                         out[opos++] = c;
                     }

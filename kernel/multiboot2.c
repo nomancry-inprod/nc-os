@@ -1,4 +1,5 @@
 #include "multiboot2.h"
+#include "platform.h"
 #include "fb.h"
 
 typedef struct __attribute__((packed)) {
@@ -48,8 +49,9 @@ bool multiboot2_init_fb(uint32_t mb_magic, uint64_t mb_info_addr,
             if (fbt->fb_type == MULTIBOOT2_FB_TYPE_RGB &&
                 fbt->fb_bpp == 32U &&
                 fbt->fb_addr != 0U &&
-                fbt->fb_addr < (1ULL << 30)) {
-                if (fb_init(fbt->fb_addr, fbt->fb_width, fbt->fb_height, fbt->fb_pitch, fbt->fb_bpp)) {
+                fbt->fb_height && fbt->fb_pitch >= fbt->fb_width * 4ULL) {
+                void *pixels = map_device(fbt->fb_addr, (size_t)fbt->fb_pitch * fbt->fb_height);
+                if (pixels && fb_init((uintptr_t)pixels, fbt->fb_width, fbt->fb_height, fbt->fb_pitch, fbt->fb_bpp)) {
                     if (out_w)   *out_w = fbt->fb_width;
                     if (out_h)   *out_h = fbt->fb_height;
                     if (out_bpp) *out_bpp = (uint32_t)fbt->fb_bpp;
@@ -59,5 +61,6 @@ bool multiboot2_init_fb(uint32_t mb_magic, uint64_t mb_info_addr,
         }
         offset += (tag->size + 7U) & ~7U;
     }
+    kputs("[video] no compatible framebuffer\n");
     return false;
 }

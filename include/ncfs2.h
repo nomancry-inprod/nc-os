@@ -87,4 +87,8 @@ bool ncfs2_read_file(const char *path, void *out, uint32_t out_cap, uint32_t *ou
 bool ncfs2_unlink(const char *path);
 void ncfs2_get_stats(ncfs2_stats_t *out);
 
+bool ncfs2_stat(const char *path, ramfs_stat_t *out);
+size_t ncfs2_list(const char *dir, ramfs_stat_t *out, size_t cap);
+bool ncfs2_check(void);
+bool ncfs2_mount_sized(uint32_t blocks);
 #endif /* NCOS_NCFS2_H */

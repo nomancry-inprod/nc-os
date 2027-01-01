@@ -241,3 +241,34 @@ void fb_draw_char(uint32_t x, uint32_t y, char c, uint32_t fg, uint32_t bg) {
         }
     }
 }
+
+/* Redraw from the text cells on scroll; never read back uncached video RAM. */
+void fb_console(char c) {
+    static char cells[32][96];
+    static unsigned x, y;
+    unsigned width = g_fb_width / 8, height = g_fb_height / 10;
+    if (width < 2 || height < 2) return;
+    if (width > 96) width = 96;
+    if (height > 32) height = 32;
+    if (c == '\r') { x = 0; return; }
+    if (c == '\n') x = width;
+    else if (c == '\b') {
+        if (x) --x;
+        cells[y][x] = ' ';
+        fb_draw_char(8*x,10*y,' ',0,0);
+    } else if (c >= ' ' && c <= '~') {
+        cells[y][x] = c;
+        fb_draw_char(8*x++,10*y,c,0xe2f3ff,0);
+    }
+    if (x < width) return;
+    x = 0;
+    if (++y < height) return;
+    y = height - 1U;
+    for (unsigned r = 0; r < height; ++r) {
+        for (unsigned i = 0; i < width; ++i) {
+            char next = r == y ? 0 : cells[r+1][i];
+            if (cells[r][i] != next) fb_draw_char(8*i,10*r,next,0xe2f3ff,0);
+            cells[r][i] = next;
+        }
+    }
+}

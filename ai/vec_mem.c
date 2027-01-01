@@ -1,3 +1,4 @@
+#include "platform.h"
 #include "ncos.h"
 #include "q16.h"
 
@@ -209,7 +210,7 @@ bool ai_mem_persist_disk(void) {
     size_t out_len = 0U;
     size_t i;
 
-    if (!virtio_blk_ready()) {
+    if (!block_ready()) {
         return false;
     }
     buf = (uint8_t *)kcalloc(nsec, 512U);
@@ -221,7 +222,7 @@ bool ai_mem_persist_disk(void) {
         return false;
     }
     for (i = 0; i < nsec; i++) {
-        if (!virtio_blk_write_sector(AI_MEM_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+        if (!block_write_sector(AI_MEM_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
             kfree(buf);
             return false;
         }
@@ -237,7 +238,7 @@ bool ai_mem_load_disk(void) {
     size_t i;
     bool ok;
 
-    if (!virtio_blk_ready()) {
+    if (!block_ready()) {
         return false;
     }
     buf = (uint8_t *)kcalloc(nsec, 512U);
@@ -245,7 +246,7 @@ bool ai_mem_load_disk(void) {
         return false;
     }
     for (i = 0; i < nsec; i++) {
-        if (!virtio_blk_read_sector(AI_MEM_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+        if (!block_read_sector(AI_MEM_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
             kfree(buf);
             return false;
         }

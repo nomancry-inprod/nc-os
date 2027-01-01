@@ -1,3 +1,5 @@
+#include "platform.h"
+#include "system_disk.h"
 #include "ncos.h"
 #include "io.h"
 #include "watchdog_heal.h"
@@ -154,7 +156,7 @@ static void boot_status(const char *label, bool ready, const char *status) {
 }
 
 static void boot_summary(bool watchdog, bool daemon) {
-    bool disk = virtio_blk_ready();
+    bool disk = block_ready();
     bool net = virtio_net_ready();
     boot_status("PIT     ", true, "100 Hz");
     boot_status("PMM  ", true, "");
@@ -164,7 +166,7 @@ static void boot_summary(bool watchdog, bool daemon) {
     boot_status("Watchdog  ", watchdog, watchdog ? "running\n" : "offline\n");
     boot_status("Disk    ", disk, disk ? "" : "RAM-only");
     if (disk) {
-        kprint_u64(virtio_blk_capacity_sectors());
+        kprint_u64(block_capacity_sectors());
         kputs(" sectors");
         bool mounted = ncfs_is_mounted();
         boot_status("NCFS  ", mounted, mounted ? "mounted" : "unmounted");
@@ -206,8 +208,9 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     vga_init();
     (void)multiboot2_init_fb(mb_magic, mb_info_addr, &fb_w, &fb_h, &fb_bpp);
     boot_banner();
+    platform_acpi(mb_magic, mb_info_addr);
     if (fb_w > 0U && fb_h > 0U) {
-        kansi("  \x1b[38;5;51m\xe2\x97\x86 \x1b[38;5;250m[init] Multiboot2 LFB ready (");
+        kansi("  \x1b[38;5;51m\xe2\x97\x86 \x1b[38;5;250m[video] Multiboot2 LFB ready (");
         kprint_u64(fb_w); kputc('x'); kprint_u64(fb_h); kputc('x'); kprint_u64(fb_bpp);
         kputs(")\n" ANSI_RESET);
     }
@@ -224,6 +227,8 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] 8254 PIT timer configured at 100 Hz\n");
 
     kbd_init();
+    if (usb_keyboard_init()) kputs("[usb] xHCI boot keyboard ready\n");
+    else kputs("[input] no supported USB keyboard; use PS/2 or serial\n");
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] PS/2 keyboard IRQ1 driver ready\n");
 
     pmm_init();
@@ -238,20 +243,20 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     ramfs_init();
     boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] RamFS virtual filesystem mounted\n");
 
-    if (virtio_blk_init()) {
+    if (block_init()) {
         ncfs_blk_ops_t ops;
-        ops.read_sector  = virtio_blk_read_sector;
-        ops.write_sector = virtio_blk_write_sector;
+        ops.read_sector  = block_read_sector;
+        ops.write_sector = block_write_sector;
         ncfs_bind_ops(ops);
-        boot_record("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] VirtIO-Blk PCI disk ready (sectors=",
-                    virtio_blk_capacity_sectors(), ")\n");
-        if (ncfs_mount()) {
+        boot_record("\x1b[38;5;42m", "\xe2\x97\x8f", nvme_sectors() ? "[init] NVMe disk ready (sectors=" : "[init] VirtIO-Blk PCI disk ready (sectors=",
+                    block_capacity_sectors(), ")\n");
+        if (!disk_boot(mb_magic, mb_info_addr) && ncfs_mount()) {
             boot_log("\x1b[38;5;42m", "\xe2\x97\x8f", "[init] NCFS persistent filesystem auto-mounted (CRC32 OK)\n");
-        } else {
+        } else if (!system_disk_active()) {
             boot_log(ANSI_YELLOW, "!", "[init] NCFS not mounted (RAM-only mode)\n");
         }
     } else {
-        boot_log("\x1b[38;5;214m", "\xe2\x97\x8b", "[init] VirtIO-Blk PCI disk not attached (RAM-only mode)\n");
+        kputs("[disk] No supported disk. Installation disabled; RAM-only shell.\n");
     }
 
     if (virtio_net_init()) {
@@ -273,7 +278,7 @@ void kernel_main(uint32_t mb_magic, uint64_t mb_info_addr) {
     ai_attn_init();
     ai_mem_init();
     boot_log("\x1b[38;5;51m", "\xe2\x97\x86", "[init] NC-MLP-Q16 + Q16 Self-Attention + EWMA reflex engine ready\n");
-    if (virtio_blk_ready() && ai_mem_load_disk() && ai_mem_count() > 0U) {
+    if (block_ready() && ai_mem_load_disk() && ai_mem_count() > 0U) {
         boot_record("\x1b[38;5;51m", "\xe2\x97\x86", "[init] AI vector RAG memory auto-loaded (",
                     ai_mem_count(), " facts, CRC32 OK)\n");
     }

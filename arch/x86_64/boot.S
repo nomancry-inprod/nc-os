@@ -31,6 +31,14 @@ mb2_header_start:
     .long 1024
     .long 768
     .long 32
+    /* Request the firmware ACPI RSDP and framebuffer when available. */
+    .align 8
+    .short 1
+    .short 1
+    .long 20
+    .long 8
+    .long 14
+    .long 15
     /* End tag (type=0, flags=0, size=8) */
     .align 8
     .short 0

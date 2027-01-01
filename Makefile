@@ -42,6 +42,12 @@ C_SRCS := \
 	arch/x86_64/rtc.c \
 	drivers/pci.c \
 	drivers/virtio_blk.c \
+	drivers/install.c \
+	drivers/mmio.c \
+	drivers/acpi.c \
+	drivers/xhci.c \
+	drivers/nvme.c \
+	drivers/block.c \
 	drivers/virtio_net.c \
 	drivers/fb.c \
 	net/net.c \
@@ -50,6 +56,7 @@ C_SRCS := \
 	mm/kheap.c \
 	sched/sched.c \
 	fs/ramfs.c \
+	fs/system_disk.c \
 	fs/ncfs.c \
 	fs/ncfs2.c \
 	ai/neuro_core.c \
@@ -145,6 +152,7 @@ test-host: $(USER_BINS_H)
 	mm/vmm.c \
 		mm/kheap.c \
 		fs/ramfs.c \
+		fs/system_disk.c \
 		fs/ncfs.c \
 		fs/ncfs2.c \
 		ai/neuro_core.c \
@@ -160,4 +168,78 @@ test-host: $(USER_BINS_H)
 	./$(HOST_TEST_BIN)
 
 clean:
-	rm -rf $(BUILD)
+	@# Preserve the installed disk and its UEFI variables across rebuilds.
+	@if test -d $(BUILD); then find $(BUILD) -mindepth 1 -maxdepth 1 ! -name installed.img ! -name installed-vars.fd ! -name nc-os-nvme.img ! -name nvme-vars.fd -exec rm -rf -- {} +; fi
+
+# Installed systems use a separate image from the legacy 1 MiB test disk.
+OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
+PREVIOUS ?= $(KERNEL_ELF)
+INSTALLED := $(BUILD)/installed.img
+INSTALL_ISO := $(BUILD)/installer.iso
+UEFI_RUN := qemu-system-x86_64 -m 256M -machine pc -display none -serial stdio -monitor none \
+    -drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
+    -drive if=pflash,format=raw,file=$(BUILD)/installed-vars.fd \
+    -drive if=virtio,format=raw,file=$(INSTALLED) -netdev user,id=n0 \
+    -device virtio-net-pci,netdev=n0 -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+
+.PHONY: disk-image installer-iso run-installed run-installer update-installed test-installed
+$(BUILD)/mkroot: tools/mkroot.c fs/ncfs2.c fs/system_disk.c kernel/kstring.c include/ncfs2.h include/system_disk.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c99 -Wall -Wextra -Werror -Iinclude -DNCOS_HOST_TEST $(filter %.c,$^) -o $@
+
+$(INSTALLED):
+	$(MAKE) $(KERNEL_ELF) $(BUILD)/mkroot
+	python3 tools/system_image.py disk --previous $(PREVIOUS)
+
+disk-image: $(INSTALLED)
+
+$(BUILD)/installed-vars.fd:
+	@mkdir -p $(BUILD)
+	cp /usr/share/OVMF/OVMF_VARS_4M.fd $@
+
+run-installed: disk-image $(BUILD)/installed-vars.fd
+	$(UEFI_RUN)
+
+update-installed: $(KERNEL_ELF) $(BUILD)/mkroot
+	python3 tools/system_image.py update
+
+installer-iso: $(KERNEL_ELF) $(BUILD)/mkroot
+	python3 tools/system_image.py installer --previous $(PREVIOUS)
+	mkdir -p build/install/boot/grub
+	cp $(KERNEL_ELF) build/install/boot/ncos.elf
+	cp build/install.payload build/install/boot/
+	cp tools/installer.cfg build/install/boot/grub/grub.cfg
+	grub-mkrescue -o $(INSTALL_ISO) build/install 2>build/installer.log
+
+run-installer: installer-iso $(BUILD)/installed-vars.fd
+	test -e $(INSTALLED) || truncate -s 128M $(INSTALLED)
+	$(UEFI_RUN) -boot once=d -cdrom $(INSTALL_ISO)
+
+test-installed: installer-iso
+	python3 tests/qemu_install.py
+
+.PHONY: update-nvme-image
+update-nvme-image: $(KERNEL_ELF) $(BUILD)/mkroot
+	python3 tools/system_image.py update --image "$(BUILD)/nc-os-nvme.img"
+
+.PHONY: usb-image test-nvme
+usb-image: $(KERNEL_ELF) $(BUILD)/mkroot
+	python3 tools/system_image.py usb --previous $(PREVIOUS)
+
+test-nvme: usb-image
+	python3 tests/qemu_nvme.py
+
+# Boot only an existing raw NVMe installation; no ISO, USB stick or host disk.
+.PHONY: run-nvme
+$(BUILD)/nvme-vars.fd:
+	@mkdir -p $(BUILD)
+	cp /usr/share/OVMF/OVMF_VARS_4M.fd $@
+
+run-nvme: $(BUILD)/nvme-vars.fd
+	test -f $(BUILD)/nc-os-nvme.img
+	qemu-system-x86_64 -machine q35 -m 512M -display none -serial stdio -monitor none \
+	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
+	    -drive if=pflash,format=raw,file=$(BUILD)/nvme-vars.fd \
+	    -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 \
+	    -drive if=none,id=ssd,file=$(BUILD)/nc-os-nvme.img,format=raw \
+	    -device nvme,drive=ssd,serial=NCVERIFY01,bootindex=1

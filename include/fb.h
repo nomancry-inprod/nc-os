@@ -16,6 +16,7 @@ bool fb_init(uint64_t addr, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp
 
 /* Return true when a valid 32bpp linear framebuffer is configured. */
 bool fb_ready(void);
+void fb_console(char c);
 
 /* Plot a single 0x00RRGGBB pixel; no-op if uninitialized or out of bounds. */
 void fb_putpixel(uint32_t x, uint32_t y, uint32_t rgb);

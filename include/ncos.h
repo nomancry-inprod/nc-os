@@ -566,6 +566,9 @@ void virtio_net_get_mac(uint8_t out_mac[6]);
 void virtio_net_get_counts(uint64_t *out_tx, uint64_t *out_rx);
 bool virtio_net_send(const uint8_t *frame, size_t len);
 bool virtio_net_poll_recv(uint8_t *out_frame, size_t cap, size_t *out_len);
+/* Single HTTP/1.0 exchange with QEMU's host gateway. NULL means success. */
+const char *net_gateway_request(uint16_t port, const char *request, size_t len,
+                                char *reply, size_t capacity);
 bool     net_ping_gateway(uint16_t seq, uint64_t *out_rtt_ms);
 void     net_rpc_poll_once(void);
 uint64_t net_rpc_handled_count(void);
@@ -575,7 +578,7 @@ uint64_t net_http_handled_count(void);
 /* ---- Bare-Metal Ethernet/ARP/IPv4/ICMP/UDP/TCP + HTTP/AI-RPC Stack (net/net.c) ---- */
 #define NET_RPC_PORT        9000U
 #define NET_HTTP_PORT       8080U
-#define NET_TCP_PAYLOAD_MAX 512U
+#define NET_TCP_PAYLOAD_MAX 1536U
 
 #define TCP_FLAG_FIN 0x01U
 #define TCP_FLAG_SYN 0x02U

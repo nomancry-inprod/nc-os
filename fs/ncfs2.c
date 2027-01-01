@@ -1,5 +1,9 @@
 #include "ncfs2.h"
 
+#define MAP_BITS (NCFS2_BLOCK_SIZE * 8U)
+#define MAX_BLOCKS (UINT32_MAX / NCFS2_SECTORS_PER_BLK)
+static uint32_t maps(uint32_t blocks) { return (blocks + MAP_BITS - 1U) / MAP_BITS; }
+
 /* Compile-time layout assertions (strict ISO C99) */
 typedef char ncfs2_assert_sb_size[(sizeof(ncfs2_super_t) == NCFS2_BLOCK_SIZE) ? 1 : -1];
 typedef char ncfs2_assert_ino_size[(sizeof(ncfs2_inode_t) == NCFS2_INODE_SIZE) ? 1 : -1];
@@ -20,7 +24,7 @@ static bool read_blk(uint32_t blk, void *buf) {
     uint32_t i;
     uint8_t *p = (uint8_t *)buf;
     uint32_t lba_base;
-    if (!g_ops_bound || !g_ops.read_sector || !buf) {
+    if (!g_ops_bound || !g_ops.read_sector || !buf || blk >= MAX_BLOCKS) {
         return false;
     }
     lba_base = NCFS2_BASE_SECTOR + blk * NCFS2_SECTORS_PER_BLK;
@@ -36,7 +40,7 @@ static bool write_blk(uint32_t blk, const void *buf) {
     uint32_t i;
     const uint8_t *p = (const uint8_t *)buf;
     uint32_t lba_base;
-    if (!g_ops_bound || !g_ops.write_sector || !buf) {
+    if (!g_ops_bound || !g_ops.write_sector || !buf || blk >= MAX_BLOCKS) {
         return false;
     }
     lba_base = NCFS2_BASE_SECTOR + blk * NCFS2_SECTORS_PER_BLK;
@@ -73,7 +77,12 @@ static bool sb_valid(const ncfs2_super_t *sb) {
     if (sb->block_size != NCFS2_BLOCK_SIZE || sb->total_blocks <= NCFS2_DATA_START_BLK + 2U) {
         return false;
     }
-    if (sb->root_ino != NCFS2_ROOT_INO) {
+    if (sb->root_ino != NCFS2_ROOT_INO || sb->total_blocks > MAX_BLOCKS ||
+        sb->total_inodes != NCFS2_TOTAL_INODES || sb->block_bitmap_blk != 1U ||
+        sb->inode_bitmap_blk != maps(sb->total_blocks) + 1U ||
+        sb->inode_table_blk != sb->inode_bitmap_blk + 1U ||
+        sb->inode_table_blks != NCFS2_INODE_TABLE_BLKS ||
+        sb->data_start_blk != sb->inode_table_blk + NCFS2_INODE_TABLE_BLKS || sb->backup_sb_blk != sb->total_blocks - 1U) {
         return false;
     }
     return sb_calc_crc(sb) == sb->sb_crc32;
@@ -100,37 +109,33 @@ static void bitmap_clear(uint8_t *bm, uint32_t idx) {
 }
 
 static uint32_t alloc_block(void) {
-    uint32_t blk;
-    if (g_sb.free_blocks == 0U || !read_blk(g_sb.block_bitmap_blk, g_blk_buf)) {
-        return 0U;
-    }
-    for (blk = g_sb.data_start_blk; blk < g_sb.backup_sb_blk; blk++) {
-        if (!bitmap_get(g_blk_buf, blk)) {
-            bitmap_set(g_blk_buf, blk);
-            if (!write_blk(g_sb.block_bitmap_blk, g_blk_buf)) {
-                return 0U;
-            }
-            g_sb.free_blocks--;
-            (void)flush_sb();
+    if (!g_sb.free_blocks) return 0;
+    for (uint32_t page = 0; page < maps(g_sb.total_blocks); ++page) {
+        uint32_t map = g_sb.block_bitmap_blk + page;
+        if (!read_blk(map, g_blk_buf)) return 0;
+        for (uint32_t bit = 0; bit < MAP_BITS; ++bit) {
+            uint32_t blk = page * MAP_BITS + bit;
+            if (blk >= g_sb.backup_sb_blk) return 0;
+            if (blk < g_sb.data_start_blk || bitmap_get(g_blk_buf, bit)) continue;
+            bitmap_set(g_blk_buf, bit);
+            if (!write_blk(map, g_blk_buf)) return 0;
+            --g_sb.free_blocks;
+            if (!flush_sb()) return 0;
             kmemset(g_blk_buf, 0, NCFS2_BLOCK_SIZE);
-            (void)write_blk(blk, g_blk_buf);
-            return blk;
+            return write_blk(blk, g_blk_buf) ? blk : 0;
         }
     }
-    return 0U;
+    return 0;
 }
 
 static void free_block(uint32_t blk) {
-    if (blk < g_sb.data_start_blk || blk >= g_sb.backup_sb_blk) {
-        return;
-    }
-    if (!read_blk(g_sb.block_bitmap_blk, g_blk_buf)) {
-        return;
-    }
-    if (bitmap_get(g_blk_buf, blk)) {
-        bitmap_clear(g_blk_buf, blk);
-        (void)write_blk(g_sb.block_bitmap_blk, g_blk_buf);
-        g_sb.free_blocks++;
+    uint32_t map = g_sb.block_bitmap_blk + blk / MAP_BITS;
+    uint32_t bit = blk % MAP_BITS;
+    if (blk < g_sb.data_start_blk || blk >= g_sb.backup_sb_blk ||
+        !read_blk(map, g_blk_buf) || !bitmap_get(g_blk_buf, bit)) return;
+    bitmap_clear(g_blk_buf, bit);
+    if (write_blk(map, g_blk_buf)) {
+        ++g_sb.free_blocks;
         (void)flush_sb();
     }
 }
@@ -140,7 +145,7 @@ static uint32_t alloc_inode(void) {
     if (g_sb.free_inodes == 0U || !read_blk(g_sb.inode_bitmap_blk, g_blk_buf)) {
         return 0U;
     }
-    for (ino = 1U; ino < g_sb.total_inodes; ino++) {
+    for (ino = NCFS2_ROOT_INO + 1U; ino < g_sb.total_inodes; ino++) {
         if (!bitmap_get(g_blk_buf, ino)) {
             bitmap_set(g_blk_buf, ino);
             if (!write_blk(g_sb.inode_bitmap_blk, g_blk_buf)) {
@@ -181,6 +186,13 @@ static bool read_inode(uint32_t ino, ncfs2_inode_t *out) {
         return false;
     }
     kmemcpy(out, g_blk_buf + off, sizeof(*out));
+    if (out->inode_crc32 != ncfs2_crc32((const uint8_t *)out, 84U) ||
+        out->size > NCFS2_DIRECT_BLKS * NCFS2_BLOCK_SIZE ||
+        out->blocks_used > NCFS2_DIRECT_BLKS) return false;
+    for (uint32_t i = 0; i < NCFS2_DIRECT_BLKS; ++i) {
+        uint32_t block = out->direct[i];
+        if (block && (block < g_sb.data_start_blk || block >= g_sb.backup_sb_blk)) return false;
+    }
     return true;
 }
 
@@ -218,7 +230,7 @@ static uint32_t dir_lookup(uint32_t dir_ino, const char *name, uint8_t *out_type
         }
         for (e = 0U; e < NCFS2_DIRENTS_PER_BLK; e++) {
             const ncfs2_dirent_t *de = (const ncfs2_dirent_t *)(const void *)(g_blk_buf2 + e * sizeof(ncfs2_dirent_t));
-            if (de->inode != 0U && kstrcmp(de->name, name) == 0) {
+            if (de->inode != 0U && de->name_len < NCFS2_NAME_MAX && de->name[de->name_len] == 0 && kstrcmp(de->name, name) == 0) {
                 if (out_type) {
                     *out_type = de->file_type;
                 }
@@ -289,7 +301,7 @@ static bool dir_remove(uint32_t dir_ino, const char *name) {
         }
         for (e = 0U; e < NCFS2_DIRENTS_PER_BLK; e++) {
             ncfs2_dirent_t *de = (ncfs2_dirent_t *)(void *)(g_blk_buf2 + e * sizeof(ncfs2_dirent_t));
-            if (de->inode != 0U && kstrcmp(de->name, name) == 0) {
+            if (de->inode != 0U && de->name_len < NCFS2_NAME_MAX && de->name[de->name_len] == 0 && kstrcmp(de->name, name) == 0) {
                 de->inode = 0U;
                 return write_blk(dino.direct[b], g_blk_buf2);
             }
@@ -323,7 +335,7 @@ static bool split_parent(const char *path, uint32_t *out_parent, char leaf[NCFS2
         while (*p == '/') {
             p++;
         }
-        if (kstrcmp(seg, "..") == 0) {
+        if (kstrcmp(seg, "..") == 0 || (kstrcmp(seg, ".") == 0 && !*p)) {
             return false;
         }
         if (*p == '\0') {
@@ -357,9 +369,7 @@ bool ncfs2_format(uint32_t total_sectors) {
         return false;
     }
     total_blks = (total_sectors - NCFS2_BASE_SECTOR) / NCFS2_SECTORS_PER_BLK;
-    if (total_blks > 32768U) {
-        total_blks = 32768U;
-    }
+    uint32_t pages = maps(total_blks);
 
     kmemset(&g_sb, 0, sizeof(g_sb));
     g_sb.magic            = NCFS2_MAGIC;
@@ -368,24 +378,24 @@ bool ncfs2_format(uint32_t total_sectors) {
     g_sb.total_blocks     = total_blks;
     g_sb.total_inodes     = NCFS2_TOTAL_INODES;
     g_sb.block_bitmap_blk = 1U;
-    g_sb.inode_bitmap_blk = 2U;
-    g_sb.inode_table_blk  = 3U;
+    g_sb.inode_bitmap_blk = 1U + pages;
+    g_sb.inode_table_blk  = 2U + pages;
     g_sb.inode_table_blks = NCFS2_INODE_TABLE_BLKS;
-    g_sb.data_start_blk   = NCFS2_DATA_START_BLK;
+    g_sb.data_start_blk   = NCFS2_DATA_START_BLK + pages - 1U;
     g_sb.backup_sb_blk    = total_blks - 1U;
     g_sb.root_ino         = NCFS2_ROOT_INO;
     g_sb.flags            = 1U;
-    g_sb.free_blocks      = total_blks - NCFS2_DATA_START_BLK - 1U;
-    g_sb.free_inodes      = NCFS2_TOTAL_INODES - 1U;
+    g_sb.free_blocks      = total_blks - g_sb.data_start_blk - 1U;
+    g_sb.free_inodes      = NCFS2_TOTAL_INODES - 1U; /* inode zero reserved */
 
-    /* Clear bitmaps & inode table */
-    kmemset(g_blk_buf, 0, NCFS2_BLOCK_SIZE);
-    for (i = 0U; i < NCFS2_DATA_START_BLK; i++) {
-        bitmap_set(g_blk_buf, i);
-    }
-    bitmap_set(g_blk_buf, g_sb.backup_sb_blk);
-    if (!write_blk(g_sb.block_bitmap_blk, g_blk_buf)) {
-        return false;
+    /* A one-page bitmap retains the original NCFS2 disk layout. */
+    for (uint32_t page = 0; page < pages; ++page) {
+        kmemset(g_blk_buf, 0, NCFS2_BLOCK_SIZE);
+        if (!page) {
+            for (i = 0; i < g_sb.data_start_blk; ++i) bitmap_set(g_blk_buf, i);
+        }
+        if (page + 1U == pages) bitmap_set(g_blk_buf, g_sb.backup_sb_blk % MAP_BITS);
+        if (!write_blk(g_sb.block_bitmap_blk + page, g_blk_buf)) return false;
     }
 
     kmemset(g_blk_buf, 0, NCFS2_BLOCK_SIZE);
@@ -422,17 +432,23 @@ bool ncfs2_format(uint32_t total_sectors) {
 }
 
 bool ncfs2_mount(void) {
-    ncfs2_super_t tmp;
+    return ncfs2_mount_sized(0);
+}
+
+bool ncfs2_mount_sized(uint32_t blocks) {
+    ncfs2_super_t tmp = {0};
+    g_mounted = false;
     if (!g_ops_bound) {
         return false;
     }
-    if (read_blk(0U, &tmp) && sb_valid(&tmp)) {
+    if (read_blk(0U, &tmp) && sb_valid(&tmp) && (!blocks || tmp.total_blocks == blocks)) {
         g_sb = tmp;
         g_mounted = true;
         return true;
     }
-    if (tmp.backup_sb_blk > NCFS2_DATA_START_BLK && tmp.backup_sb_blk < 32768U) {
-        if (read_blk(tmp.backup_sb_blk, &tmp) && sb_valid(&tmp)) {
+    uint32_t backup = blocks ? blocks - 1U : tmp.backup_sb_blk;
+    if (backup > NCFS2_DATA_START_BLK && backup < MAX_BLOCKS) {
+        if (read_blk(backup, &tmp) && sb_valid(&tmp) && tmp.backup_sb_blk == backup) {
             g_sb = tmp;
             g_mounted = true;
             return true;
@@ -494,38 +510,21 @@ bool ncfs2_write_file(const char *path, const void *data, uint32_t len) {
         return false;
     }
     ino = dir_lookup(parent, leaf, &existing_type);
-    if (ino != 0U) {
-        if (existing_type != NCFS2_TYPE_FILE || !read_inode(ino, &fino)) {
-            return false;
-        }
-        for (b = 0U; b < NCFS2_DIRECT_BLKS; b++) {
-            if (fino.direct[b] != 0U) {
-                free_block(fino.direct[b]);
-                fino.direct[b] = 0U;
-            }
-        }
-        fino.blocks_used = 0U;
-    } else {
-        ino = alloc_inode();
-        if (ino == 0U) {
-            return false;
-        }
-        kmemset(&fino, 0, sizeof(fino));
-        fino.mode = NCFS2_TYPE_FILE;
-        fino.link_count = 1U;
-        if (!dir_add(parent, leaf, ino, NCFS2_TYPE_FILE)) {
-            free_inode(ino);
-            return false;
-        }
-    }
-
+    ncfs2_inode_t prior = {0};
+    if (ino && (existing_type != NCFS2_TYPE_FILE || !read_inode(ino, &prior))) return false;
+    /* Do not recycle blocks still owned by the old inode. A failed write
+     * must leave its previous contents reachable. Publish new names last. */
+    kmemset(&fino, 0, sizeof(fino));
+    fino.mode = NCFS2_TYPE_FILE;
+    fino.link_count = 1U;
     needed = (len + NCFS2_BLOCK_SIZE - 1U) / NCFS2_BLOCK_SIZE;
+    if (needed > g_sb.free_blocks) return false;
     for (b = 0U; b < needed; b++) {
         uint32_t blk = alloc_block();
         uint32_t off = b * NCFS2_BLOCK_SIZE;
         uint32_t chunk = len - off;
         if (blk == 0U) {
-            return false;
+            goto discard;
         }
         if (chunk > NCFS2_BLOCK_SIZE) {
             chunk = NCFS2_BLOCK_SIZE;
@@ -536,7 +535,7 @@ bool ncfs2_write_file(const char *path, const void *data, uint32_t len) {
         }
         if (!write_blk(blk, g_blk_buf)) {
             free_block(blk);
-            return false;
+            goto discard;
         }
         fino.direct[b] = blk;
         fino.blocks_used++;
@@ -544,7 +543,22 @@ bool ncfs2_write_file(const char *path, const void *data, uint32_t len) {
 
     fino.size = len;
     fino.data_crc32 = (len > 0U) ? ncfs2_crc32(src, len) : 0U;
-    return write_inode(ino, &fino);
+    if (ino) {
+        if (!write_inode(ino, &fino)) goto discard;
+        for (b = 0; b < prior.blocks_used; ++b) free_block(prior.direct[b]);
+    } else {
+        ino = alloc_inode();
+        if (!ino) goto discard;
+        if (!write_inode(ino, &fino) || !dir_add(parent, leaf, ino, NCFS2_TYPE_FILE)) {
+            free_inode(ino);
+            goto discard;
+        }
+    }
+    return true;
+
+discard:
+    for (b = 0; b < fino.blocks_used; ++b) free_block(fino.direct[b]);
+    return false;
 }
 
 bool ncfs2_read_file(const char *path, void *out, uint32_t out_cap, uint32_t *out_len) {
@@ -565,7 +579,7 @@ bool ncfs2_read_file(const char *path, void *out, uint32_t out_cap, uint32_t *ou
     if (ino == 0U || ftype != NCFS2_TYPE_FILE || !read_inode(ino, &fino)) {
         return false;
     }
-    if (fino.size > out_cap) {
+    if (fino.size > out_cap || fino.size > NCFS2_BLOCK_SIZE * NCFS2_DIRECT_BLKS) {
         return false;
     }
     rem = fino.size;
@@ -578,6 +592,7 @@ bool ncfs2_read_file(const char *path, void *out, uint32_t out_cap, uint32_t *ou
         pos += chunk;
         rem -= chunk;
     }
+    if (rem != 0U) return false;
     if (fino.size > 0U && ncfs2_crc32(dst, fino.size) != fino.data_crc32) {
         return false;
     }
@@ -602,13 +617,14 @@ bool ncfs2_unlink(const char *path) {
     if (ino == 0U || ftype != NCFS2_TYPE_FILE || !read_inode(ino, &fino)) {
         return false;
     }
+    if (!dir_remove(parent, leaf)) return false;
     for (b = 0U; b < NCFS2_DIRECT_BLKS; b++) {
         if (fino.direct[b] != 0U) {
             free_block(fino.direct[b]);
         }
     }
     free_inode(ino);
-    return dir_remove(parent, leaf);
+    return true;
 }
 
 void ncfs2_get_stats(ncfs2_stats_t *out) {
@@ -620,4 +636,134 @@ void ncfs2_get_stats(ncfs2_stats_t *out) {
     out->free_blocks  = g_mounted ? g_sb.free_blocks : 0U;
     out->total_inodes = g_mounted ? g_sb.total_inodes : 0U;
     out->free_inodes  = g_mounted ? g_sb.free_inodes : 0U;
+}
+
+static uint32_t find_inode(const char *path) {
+    uint32_t parent;
+    char leaf[NCFS2_NAME_MAX];
+    if (!g_mounted || !path) return 0U;
+    if (!kstrcmp(path, "/")) return NCFS2_ROOT_INO;
+    if (!split_parent(path, &parent, leaf)) return 0U;
+    return dir_lookup(parent, leaf, NULL);
+}
+
+bool ncfs2_stat(const char *path, ramfs_stat_t *out) {
+    ncfs2_inode_t inode;
+    if (!out || !read_inode(find_inode(path), &inode)) return false;
+    kstrncpy(out->path, path, sizeof(out->path));
+    out->size = inode.size;
+    out->is_dir = inode.mode == NCFS2_TYPE_DIR;
+    out->readonly = false;
+    return true;
+}
+
+size_t ncfs2_list(const char *path, ramfs_stat_t *out, size_t cap) {
+    ncfs2_inode_t dir;
+    size_t count = 0, prefix = kstrlen(path);
+    if (!out || !read_inode(find_inode(path), &dir) || dir.mode != NCFS2_TYPE_DIR) return 0;
+    for (unsigned b = 0; b < NCFS2_DIRECT_BLKS && count < cap; ++b) {
+        if (!dir.direct[b]) continue;
+        if (!read_blk(dir.direct[b], g_blk_buf2)) return 0;
+        for (unsigned i = 0; i < NCFS2_DIRENTS_PER_BLK && count < cap; ++i) {
+            const ncfs2_dirent_t *de = (const void *)(g_blk_buf2 + i * sizeof(*de));
+            ncfs2_inode_t child;
+            if (!de->inode || !de->name_len || de->name_len >= NCFS2_NAME_MAX ||
+                de->name[de->name_len] || !kstrcmp(de->name, ".") || !kstrcmp(de->name, "..")) continue;
+            if (prefix + 1U + de->name_len >= RAMFS_MAX_PATH || !read_inode(de->inode, &child)) continue;
+            ramfs_stat_t *item = &out[count++];
+            kmemcpy(item->path, path, prefix);
+            item->path[prefix] = '/';
+            kmemcpy(item->path + prefix + 1U, de->name, de->name_len + 1U);
+            item->size = child.size;
+            item->is_dir = child.mode == NCFS2_TYPE_DIR;
+            item->readonly = false;
+        }
+    }
+    return count;
+}
+
+/* Check both superblocks, allocation counts, inode checksums and file data.
+ * Never repair on read. Scratch space stays off the kernel stack. */
+bool ncfs2_check(void) {
+    static uint8_t inodes[NCFS2_BLOCK_SIZE], blocks[NCFS2_BLOCK_SIZE], seen[NCFS2_BLOCK_SIZE];
+    static uint8_t data[NCFS2_DIRECT_BLKS * NCFS2_BLOCK_SIZE];
+    static uint8_t referenced[NCFS2_TOTAL_INODES];
+    static ncfs2_super_t copy;
+    if (!g_mounted || !read_blk(0, &copy) || kmemcmp(&copy, &g_sb, sizeof(copy)) ||
+        !read_blk(g_sb.backup_sb_blk, &copy) || kmemcmp(&copy, &g_sb, sizeof(copy)) ||
+        !read_blk(g_sb.inode_bitmap_blk, inodes)) return false;
+    /* Bucket referenced blocks by bitmap page, keeping scratch independent
+     * of the number of bytes on the volume. Index zero terminates a chain. */
+    static uint16_t heads[(MAX_BLOCKS + MAP_BITS - 1U) / MAP_BITS];
+    static uint16_t next[NCFS2_TOTAL_INODES * NCFS2_DIRECT_BLKS];
+    static uint16_t bits[NCFS2_TOTAL_INODES * NCFS2_DIRECT_BLKS];
+    kmemset(heads, 0, sizeof(heads));
+    kmemset(referenced, 0, sizeof(referenced));
+    referenced[NCFS2_ROOT_INO] = 1;
+    uint32_t free_ino = 0, free_blk = 0;
+    for (uint32_t i = 0; i < g_sb.total_inodes; ++i) {
+        ncfs2_inode_t node;
+        if (!bitmap_get(inodes, i)) {
+            if (i <= NCFS2_ROOT_INO) return false;
+            ++free_ino;
+            continue;
+        }
+        if (!i) continue;
+        if (!read_inode(i, &node) || (node.mode != NCFS2_TYPE_FILE && node.mode != NCFS2_TYPE_DIR) ||
+            (i == NCFS2_ROOT_INO && node.mode != NCFS2_TYPE_DIR) ||
+            node.blocks_used != (node.size + 4095U) / 4096U) return false;
+        for (unsigned j = 0; j < NCFS2_DIRECT_BLKS; ++j) {
+            uint32_t block = node.direct[j];
+            if (j >= node.blocks_used) {
+                if (block) return false;
+                continue;
+            }
+            if (!block || !read_blk(block, data + j * NCFS2_BLOCK_SIZE)) return false;
+            unsigned ref = i * NCFS2_DIRECT_BLKS + j;
+            bits[ref] = (uint16_t)(block % MAP_BITS);
+            next[ref] = heads[block / MAP_BITS];
+            heads[block / MAP_BITS] = (uint16_t)ref;
+        }
+        if (node.mode == NCFS2_TYPE_FILE && ncfs2_crc32(data, node.size) != node.data_crc32) return false;
+        if (node.mode == NCFS2_TYPE_DIR) {
+            if (!node.size || node.size % NCFS2_BLOCK_SIZE) return false;
+            for (size_t off = 0; off < node.size; off += sizeof(ncfs2_dirent_t)) {
+                const ncfs2_dirent_t *entry = (const void *)(data + off);
+                if (!entry->inode) continue;
+                if (entry->inode >= g_sb.total_inodes || !bitmap_get(inodes, entry->inode) ||
+                    !entry->name_len || entry->name_len >= NCFS2_NAME_MAX ||
+                    entry->name[entry->name_len] || entry->rec_len != sizeof(*entry)) return false;
+                ncfs2_inode_t target;
+                if (!read_inode(entry->inode, &target) || target.mode != entry->file_type) return false;
+                for (size_t n = 0; n < entry->name_len; ++n)
+                    if (!entry->name[n] || entry->name[n] == '/') return false;
+                if (!kstrcmp(entry->name, ".")) {
+                    if (entry->inode != i) return false;
+                } else if (!kstrcmp(entry->name, "..")) {
+                    if (target.mode != NCFS2_TYPE_DIR) return false;
+                } else {
+                    if (referenced[entry->inode]) return false;
+                    referenced[entry->inode] = 1;
+                }
+            }
+        }
+    }
+    for (uint32_t i = 1; i < g_sb.total_inodes; ++i)
+        if (bitmap_get(inodes, i) != (referenced[i] != 0)) return false;
+    for (uint32_t page = 0; page < maps(g_sb.total_blocks); ++page) {
+        if (!read_blk(g_sb.block_bitmap_blk + page, blocks)) return false;
+        kmemset(seen, 0, sizeof(seen));
+        for (unsigned ref = heads[page]; ref; ref = next[ref]) {
+            if (bitmap_get(seen, bits[ref])) return false;
+            bitmap_set(seen, bits[ref]);
+        }
+        for (unsigned bit = 0; bit < MAP_BITS; ++bit) {
+            uint32_t blk = page * MAP_BITS + bit;
+            if (blk >= g_sb.total_blocks) break;
+            bool used = blk < g_sb.data_start_blk || blk == g_sb.backup_sb_blk || bitmap_get(seen, bit);
+            if (bitmap_get(blocks, bit) != used) return false;
+            if (!used) ++free_blk;
+        }
+    }
+    return free_blk == g_sb.free_blocks && free_ino == g_sb.free_inodes;
 }

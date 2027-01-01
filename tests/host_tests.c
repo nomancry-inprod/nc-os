@@ -899,17 +899,69 @@ static void test_ncfs2(void) {
     assert(rlen == sizeof(payload));
     assert(memcmp(payload, readback, sizeof(payload)) == 0);
 
+    assert(ncfs2_check());
+    assert(ncfs2_write_file("/etc/nc/model.bin", "replacement", 11U));
+    assert(ncfs2_check());
+    assert(ncfs2_write_file("/etc/nc/model.bin", payload, sizeof(payload)));
+    assert(ncfs2_check());
+    g_vdisk2[NCFS2_BASE_SECTOR + NCFS2_SECTORS_PER_BLK][0] ^= 1U;
+    assert(!ncfs2_check());
+    g_vdisk2[NCFS2_BASE_SECTOR + NCFS2_SECTORS_PER_BLK][0] ^= 1U;
+    assert(ncfs2_check());
+
     /* Remount from backup superblock after corrupting primary SB */
     g_vdisk2[NCFS2_BASE_SECTOR][0] ^= 0xFFU;
     assert(ncfs2_mount());
+    assert(!ncfs2_check());
     assert(ncfs2_read_file("/etc/nc/model.bin", readback, sizeof(readback), &rlen));
     assert(rlen == sizeof(payload));
 
     /* Unlink reclaims all 3 data blocks + 1 inode */
     assert(ncfs2_unlink("/etc/nc/model.bin"));
+    assert(ncfs2_check());
     assert(!ncfs2_read_file("/etc/nc/model.bin", readback, sizeof(readback), &rlen));
     ncfs2_get_stats(&s1);
     assert(s1.free_inodes == s0.free_inodes - 2U); /* /etc + /etc/nc remain */
+}
+
+/* Back just the metadata pages and the distant last superblock of an 8 GiB volume. */
+#define LARGE_TEST_LBAS (8U * 1024U * 1024U * 2U)
+static uint8_t distant_backup[8][512];
+static bool large_read(uint32_t lba, void *out) {
+    if (lba >= LARGE_TEST_LBAS) return false;
+    if (lba >= LARGE_TEST_LBAS - 8U) {
+        memcpy(out, distant_backup[lba % 8U], 512);
+        return true;
+    }
+    return vdisk2_read(lba, out);
+}
+
+static bool large_write(uint32_t lba, const void *in) {
+    if (lba >= LARGE_TEST_LBAS) return false;
+    if (lba >= LARGE_TEST_LBAS - 8U) {
+        memcpy(distant_backup[lba % 8U], in, 512);
+        return true;
+    }
+    return vdisk2_write(lba, in);
+}
+
+static void test_large_volume(void) {
+    ncfs2_blk_ops_t ops = {large_read, large_write};
+    ncfs2_stats_t stats;
+    ncfs2_bind_ops(ops);
+    assert(ncfs2_format(LARGE_TEST_LBAS));
+    assert(ncfs2_mkdir("/home"));
+    assert(ncfs2_write_file("/home/large", "ok", 2));
+    assert(ncfs2_mount());
+    ncfs2_get_stats(&stats);
+    assert(stats.total_blocks == (LARGE_TEST_LBAS - NCFS2_BASE_SECTOR) / NCFS2_SECTORS_PER_BLK);
+    assert(ncfs2_check());
+    g_vdisk2[NCFS2_BASE_SECTOR + 23U * 8U][0] ^= 1U;
+    assert(!ncfs2_check());
+    g_vdisk2[NCFS2_BASE_SECTOR + 23U * 8U][0] ^= 1U;
+    assert(ncfs2_check());
+    assert(!ncfs2_mount_sized(stats.total_blocks - 1U));
+    assert(ncfs2_mount_sized(stats.total_blocks));
 }
 
 int main(void) {
@@ -921,6 +973,7 @@ int main(void) {
     test_q16_ai_and_persistence();
     test_ncfs_and_vec_mem();
     test_ncfs2();
+    test_large_volume();
     test_elf64_and_net();
     test_wx_and_posix_fd();
     printf("HOST ASAN+UBSAN TESTS PASSED (PMM, KHeap, IPC, RamFS, NCFS, NCFS2, CRC32, Q16 MLP, Self-Attention, RAG, ELF64, W^X+NX VMM, POSIX FD, ARP/ICMP/UDP/TCP/HTTP)\n");

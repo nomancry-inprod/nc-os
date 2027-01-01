@@ -56,6 +56,140 @@ python3 tests/qemu_e2e.py
 make run-disk
 ```
 
+## Ask a host model from QEMU
+
+Run Ollama on the same host as QEMU (inside the same Linux distribution if
+using WSL). Start `ollama serve` if needed, then run `ollama pull qwen2.5:0.5b`.
+For a cold start, preload with `ollama run qwen2.5:0.5b ""`.
+Boot with `make run-disk` and type `ai llm What is 12 plus 5?` in NC-OS.
+
+Each prompt is a separate non-streaming POST to `10.0.2.2:11434/api/generate`
+via QEMU user networking. The shell waits up to 30 seconds for TCP, accepts
+HTTP replies below 32 KiB and decoded answers below 16 KiB. Other network
+services pause while this synchronous request owns the receive queue.
+
+After `make iso`, run `python3 tests/qemu_llm.py --live` with Ollama running.
+For the standalone mock test, use `python3 tests/qemu_llm.py` with port 11434
+free on loopback. It checks request contents, multi-packet replies, HTTP
+failure, timeout and recovery.
+
+## USB installation to NVMe (UEFI x86_64)
+
+The NVMe profile is tested on QEMU q35 with OVMF. The legacy VirtIO ISO
+instructions below use a different installer. On Linux or WSL Ubuntu 24.04
+use the packages below, then run `make usb-image`. The output
+`build/nc-os-usb.img` is a raw removable drive with GPT, FAT32 and
+`EFI/BOOT/BOOTX64.EFI`. The firmware and GRUB load the kernel and payload
+into RAM. No USB storage driver is needed after that handoff.
+
+### Reproduce without physical media
+
+- `make test-nvme` runs `tests/qemu_nvme.py` on a disposable 256 MiB raw
+  file. It attaches the installer as read-only USB mass storage, injects
+  xHCI keyboard events over QMP with serial input disconnected, checks
+  the framebuffer and installer output, and detaches USB at the power-off
+  prompt. It starts new QEMU processes with freshly initialized OVMF variables,
+  the NVMe controller and a keyboard. There is no ISO, USB storage, VirtIO
+  disk or host drive in those cold boots. The test checks GPT, volume size,
+  power off/reset, persistent data, the updater, both alternate GRUB entries,
+  recovery disk hashes, and refusal of a second install.
+- To export the result before test files are created, run `make usb-image` then
+  `python3 tests/qemu_nvme.py --save-installed build/nc-os-nvme.img`.
+  The exporter requires a new file. `make run-nvme` boots this file directly.
+  `halt` uses ACPI S5 when supported. `reboot` uses the FADT reset register
+  and falls back to the keyboard controller.
+- Offline updates of a powered-off raw **file** use `make update-nvme-image`.
+  This requires space for a staged copy. The updater checks GPT and NCFS2,
+  verifies the kernel rotation, then publishes the copy. It rejects block devices.
+  Build with `make usb-image PREVIOUS=/path/to/tested-nvme.elf` to ship a
+  known-good fallback. Otherwise the first install uses two copies of the
+  same kernel until an update. Recovery mounts NCFS2 read-only and skips
+  automatic shell scripts. Use `fsck` for checks without repair.
+
+### First hardware profile (physical systems unverified)
+
+Use x86_64 UEFI with Secure Boot disabled and a 32-bit RGB framebuffer.
+The bootloader and modules must fit below the kernel's initial 1 GiB mapping.
+The drivers use firmware-configured PCI BARs on segment 0, identity DMA
+without IOMMU translation and the legacy PIC/PIT. This profile requires
+one directly visible NVMe controller with one active namespace, 512-byte
+logical sectors without metadata, 128 MiB through 2 TiB. SATA, 4Kn, RAID/VMD,
+multiple NVMe controllers and dual boot are unsupported. Use a directly
+attached USB HID boot keyboard on xHCI, US layout. Hubs, Bluetooth, hot-plug
+and arbitrary laptop keyboards are outside this profile. Serial 115200 is
+optional. ACPI supports fixed System I/O power registers, a static S5 package
+and an I/O reset register. Manual power-off may be required on other firmware.
+
+1. Write the **USB image** to a spare flash drive as a raw image (DD mode).
+   Imaging replaces its contents. Use the UEFI removable-media boot menu.
+2. Connect only one disposable, zero-filled NVMe target. Check the printed
+   model, serial, MiB and sector count. Choose `nvme0`, then type `INSTALL nvme0`
+   with that capitalization. A different answer cancels. The entire namespace
+   is checked for zero bytes before writing. A disk with no partitions can
+   still contain nonzero data. Unreadable or nonzero media are refused.
+3. GPT uses a 64 MiB FAT32 ESP and a second partition extending to the last
+   usable LBA. NCFS2 reserves its first MiB for legacy data. Installation
+   verifies ESP writes, both GPT copies, NCFS2 and NVMe flushes. At the
+   verified prompt remove the flash drive, press Enter, then start the PC and
+   select the SSD's UEFI entry. The ESP contains the standard fallback loader.
+   GRUB passes the root partition GUID to the kernel, which checks it on mount.
+4. At the shell, use `disk info` and `fsck`. Try `echo saved > /home/test`,
+   power off, boot again and run `cat /home/test`. The new multi-page allocation
+   map covers the selected volume, but NCFS2 still has 1,024 inodes and
+   12 direct 4 KiB blocks per file. The existing shell and FD buffers impose
+   smaller limits. This remains a development OS.
+
+## Legacy VirtIO installation in QEMU
+
+Use Linux or WSL Ubuntu 24.04 with the compiler and QEMU tools above plus
+`ovmf grub-efi-amd64-bin grub-pc-bin grub-common xorriso mtools dosfstools gdisk`.
+This profile targets UEFI x86_64, Secure Boot off, one legacy PCI VirtIO disk,
+128 MiB, 512-byte sectors. Use the serial console at 115200 baud. The live ISO
+and its 1 MiB NCFS v1 regression disk are separate.
+
+### Fresh installation
+
+1. `make run-installer` builds `build/installer.iso`, attaches a blank
+   `build/installed.img` if missing and boots the ISO. Select `vda` and confirm
+   with `INSTALL vda`. Any other line cancels. Nonzero media are refused.
+2. Wait for `[install] verified`. The guest scans the disk, deploys a sparse
+   preformatted image, reads back written sectors and checks GPT and NCFS2.
+   If interrupted, retry on a fresh blank image.
+3. `make run-installed` boots the disk alone. Alternatively, on a fresh build
+   use `make disk-image` to create a populated image directly. Both this target
+   and `make clean` preserve existing installations. Cancellation leaves an
+   empty image available for retrying the installer. QEMU's isa-debug-exit
+reports guest halt as host status 1, so Make may print Error 1 after a clean
+halt. The guest prints its installation result before exiting.
+
+When launching manually, attach the raw image as VirtIO with OVMF and a
+separate writable copy of `/usr/share/OVMF/OVMF_VARS_4M.fd`. Keep the ISO
+detached for disk boots. The first partition is a 64 MiB FAT32 ESP with
+GRUB, the menu and two kernel slots. The second contains NCFS2 after a 1 MiB
+reserved prefix for sector commands and AI persistence. Both GPT copies and
+the exact supported layout are checked before allowing writes.
+
+### Persistence and recovery
+
+- `/home`, new files in `/etc`, `/etc/hostname` and `/mnt/ncfs` persist.
+  Read-only `/bin` programs, `/etc/motd` and `/etc/model.info` are embedded
+  in the kernel. `/tmp` is RAM-backed. Try `echo stable > /home/test`,
+  `halt`, start again and run `ucat /home/test`.
+- With QEMU stopped, `make update-installed` stages a disk copy, checks the
+  filesystem, rotates the current kernel into the previous slot, verifies
+  both kernel files and replaces the raw image atomically. A fresh install
+  duplicates the initial kernel unless you pass `PREVIOUS=/path/to/compatible.elf`
+  when creating the image or ISO.
+- In GRUB select *previous* for the older kernel or *recovery* to disable
+  persistent writes and skip the startup script. `fsck` checks both GPT
+  copies, NCFS2 superblocks, bitmaps, inode checksums, file data and directory
+  references. It diagnoses without repairing. A failed check on a mountable
+  volume forces read-only mode. An invalid GPT or loss of both superblocks
+  leaves the shell in RAM-only mode. No journal or v1 migration is included.
+
+`make test-installed` runs the ISO, reboot, update, corruption, fallback and
+recovery tests on temporary raw files. Allow several minutes under emulation.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -18,6 +18,7 @@ static bool serial_tx_empty(void) {
 }
 
 void serial_putc(char c) {
+    if (inb(COM1_PORT + 5U) == 0xffU) return;
     if (c == '\n') {
         while (!serial_tx_empty()) {
         }
@@ -38,7 +39,8 @@ void serial_puts(const char *s) {
 }
 
 bool serial_has_char(void) {
-    return (inb(COM1_PORT + 5U) & 0x01U) != 0U;
+    uint8_t status = inb(COM1_PORT + 5U);
+    return status != 0xffU && (status & 1U);
 }
 
 char serial_getc_nonblock(void) {

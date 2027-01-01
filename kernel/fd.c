@@ -1,3 +1,4 @@
+#include "system_disk.h"
 #include "ncos.h"
 
 /*
@@ -309,7 +310,11 @@ int64_t fd_open(const char *path, uint32_t flags) {
         return -1;
     }
 
-    if (kstrncmp(path, "ncfs:", 5U) == 0) {
+    if (system_disk_active() && !kstrncmp(path, "/mnt/ncfs/", 10U)) {
+        real_path = path + 10U;
+        if (!*real_path || kstrlen(real_path) >= NCFS_NAME_MAX) return -1;
+        is_ncfs = true;
+    } else if (kstrncmp(path, "ncfs:", 5U) == 0) {
         is_ncfs = true;
         real_path = path + 5U;
         if (real_path[0] == '\0' || kstrlen(real_path) >= NCFS_NAME_MAX) {
@@ -319,6 +324,7 @@ int64_t fd_open(const char *path, uint32_t flags) {
         return -1;
     }
 
+    if ((flags & FD_O_WRONLY) && system_disk_readonly() && (is_ncfs || persistent_path(path))) return -1;
     slot = alloc_fd_slot(tbl);
     if (slot < 0) {
         return -1;

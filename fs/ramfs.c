@@ -1,3 +1,4 @@
+#include "system_disk.h"
 #include "ncos.h"
 #include "user_bins_gen.h"
 
@@ -76,6 +77,7 @@ void ramfs_init(void) {
 }
 
 bool ramfs_mkdir(const char *path) {
+    if (persistent_path(path)) return !system_disk_readonly() && path_is_valid(path) && ncfs2_mkdir(path);
     size_t i;
     int free_slot = -1;
 
@@ -104,6 +106,10 @@ bool ramfs_mkdir(const char *path) {
 }
 
 bool ramfs_is_dir(const char *path) {
+    if (persistent_path(path)) {
+        ramfs_stat_t item;
+        return path_is_valid(path) && ncfs2_stat(path, &item) && item.is_dir;
+    }
     size_t i;
     if (!path) {
         return false;
@@ -123,6 +129,10 @@ bool ramfs_is_dir(const char *path) {
 }
 
 bool ramfs_write(const char *path, const char *data, size_t len, bool readonly) {
+    if (persistent_path(path)) {
+        return !system_disk_readonly() && path_is_valid(path) && len < RAMFS_MAX_CONTENT &&
+               ncfs2_write_file(path, data, (uint32_t)len);
+    }
     size_t i;
     int free_slot = -1;
 
@@ -166,6 +176,14 @@ bool ramfs_write(const char *path, const char *data, size_t len, bool readonly) 
 }
 
 bool ramfs_read(const char *path, char *out_buf, size_t out_cap, size_t *out_len) {
+    if (persistent_path(path)) {
+        uint32_t size;
+        if (!path_is_valid(path) || !out_buf || !out_cap ||
+            !ncfs2_read_file(path, out_buf, (uint32_t)(out_cap - 1U), &size)) return false;
+        out_buf[size] = '\0';
+        if (out_len) *out_len = size;
+        return true;
+    }
     size_t i;
     if (!path_is_valid(path) || !out_buf || out_cap == 0) {
         return false;
@@ -190,6 +208,7 @@ bool ramfs_read(const char *path, char *out_buf, size_t out_cap, size_t *out_len
 }
 
 bool ramfs_delete(const char *path) {
+    if (persistent_path(path)) return !system_disk_readonly() && path_is_valid(path) && ncfs2_unlink(path);
     size_t i;
     if (!path_is_valid(path)) {
         return false;
@@ -207,6 +226,11 @@ bool ramfs_delete(const char *path) {
 }
 
 bool ramfs_stat(const char *path, ramfs_stat_t *out) {
+    if (persistent_path(path)) {
+        if (!path_is_valid(path) || !ncfs2_stat(path, out)) return false;
+        out->readonly = system_disk_readonly();
+        return true;
+    }
     size_t i;
     if (!path_is_valid(path) || !out) {
         return false;
@@ -236,6 +260,16 @@ size_t ramfs_list(ramfs_stat_t *out, size_t max_items) {
             out[count].readonly = g_nodes[i].readonly;
             out[count].is_dir   = g_nodes[i].is_dir;
             count++;
+        }
+    }
+    if (system_disk_active()) {
+        for (size_t n = 0; n < count && count < max_items; ++n) {
+            if (out[n].is_dir && (persistent_path(out[n].path) ||
+                !kstrcmp(out[n].path, "/etc") || !kstrcmp(out[n].path, "/home"))) {
+                size_t added = ncfs2_list(out[n].path, out + count, max_items - count);
+                for (size_t j = 0; j < added; ++j) out[count + j].readonly = system_disk_readonly();
+                count += added;
+            }
         }
     }
     return count;

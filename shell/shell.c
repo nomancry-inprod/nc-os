@@ -1,3 +1,5 @@
+#include "platform.h"
+#include "system_disk.h"
 #include "ncos.h"
 #include "llm_bridge.h"
 
@@ -640,6 +642,7 @@ static void cmd_help(void) {
     help_pair("spawn <name> | kill <pid>", "ncfs <format|ls|write|cat|rm>");
     help_pair("yield | preempt", "env | export K=V | unset K");
     help_pair("ipc <send|recv|stats>", "test | if | for | sleep");
+    help_pair("fsck        Check GPT and NCFS2", "Recovery: GRUB read-only entry");
     help_pair("selftest | reboot | halt", "history | !! | !<n>");
     kputs("\n");
     help_heading("Userland & Network", "AI Neural Core (Q16.16)");
@@ -1200,14 +1203,14 @@ static void cmd_disk(const char *args) {
     const char *rest = skip_spaces(args + slen);
 
     if (kstrcmp(sub, "info") == 0) {
-        if (!virtio_blk_ready()) {
-            kputs("[disk] no VirtIO-Blk device attached\n");
+        if (!block_ready()) {
+            kputs("[disk] no supported disk attached\n");
             return;
         }
-        kputs("[disk] VirtIO-Blk READY sectors=");
-        kprint_u64(virtio_blk_capacity_sectors());
+        kputs(nvme_sectors() ? "[disk] NVMe READY sectors=" : "[disk] VirtIO-Blk READY sectors=");
+        kprint_u64(block_capacity_sectors());
         kputs(" bytes=");
-        kprint_u64(virtio_blk_capacity_sectors() * 512U);
+        kprint_u64(block_capacity_sectors() * 512U);
         kputs("\n");
     } else if (kstrcmp(sub, "read") == 0) {
         char sec_tok[24];
@@ -1219,7 +1222,7 @@ static void cmd_disk(const char *args) {
             kputs("[error] usage: disk read <sector>\n");
             return;
         }
-        if (!virtio_blk_read_sector(sec, buf)) {
+        if (!block_read_sector(sec, buf)) {
             kputs("[error] disk read failed\n");
             return;
         }
@@ -1250,7 +1253,7 @@ static void cmd_disk(const char *args) {
             len = 511U;
         }
         kmemcpy(buf, text, len);
-        if (!virtio_blk_write_sector(sec, buf)) {
+        if (!block_write_sector(sec, buf)) {
             kputs("[error] disk write failed\n");
             return;
         }
@@ -1868,6 +1871,9 @@ static void cmd_ncfs(const char *args) {
     }
 }
 
+#define AI_BRAIN_PATH "/etc/ai_brain.bin"
+#define AI_BRAIN_PREV "/etc/ai_brain.prev"
+
 static void cmd_ai_save(void) {
     size_t need = ai_serialize_size();
     size_t nsec = (need + 511U) / 512U;
@@ -1875,7 +1881,46 @@ static void cmd_ai_save(void) {
     size_t out_len = 0;
     size_t i;
 
-    if (!virtio_blk_ready()) {
+    if (system_disk_active()) {
+        uint8_t *prev_buf;
+        uint32_t prev_len = 0;
+        bool had_prev = false;
+        if (system_disk_readonly()) {
+            kputs("[error] NCFS2 is read-only; ai save refused\n");
+            return;
+        }
+        buf = (uint8_t *)kcalloc(nsec, 512U);
+        if (!buf) {
+            kputs("[error] OOM allocating persistence buffer\n");
+            return;
+        }
+        prev_buf = (uint8_t *)kcalloc(nsec, 512U);
+        if (prev_buf && ncfs2_read_file(AI_BRAIN_PATH, prev_buf, (uint32_t)(nsec * 512U), &prev_len) && prev_len > 0U) {
+            if (ncfs2_write_file(AI_BRAIN_PREV, prev_buf, prev_len)) {
+                had_prev = true;
+            }
+        }
+        if (prev_buf) kfree(prev_buf);
+        if (!ai_serialize(buf, nsec * 512U, &out_len)) {
+            kfree(buf);
+            kputs("[error] ai_serialize failed\n");
+            return;
+        }
+        if (!ncfs2_write_file(AI_BRAIN_PATH, buf, (uint32_t)out_len)) {
+            kfree(buf);
+            kputs("[error] NCFS2 write failed during ai save\n");
+            return;
+        }
+        kfree(buf);
+        kputs("[ai-core] saved ");
+        kprint_u64(out_len);
+        kputs(" bytes (CRC32 protected) to " AI_BRAIN_PATH " on NCFS2");
+        if (had_prev) kputs(" (backup: " AI_BRAIN_PREV ")");
+        kputs("\n");
+        return;
+    }
+
+    if (!block_ready()) {
         kputs("[error] no VirtIO-Blk disk attached for ai save\n");
         return;
     }
@@ -1890,7 +1935,7 @@ static void cmd_ai_save(void) {
         return;
     }
     for (i = 0; i < nsec; i++) {
-        if (!virtio_blk_write_sector(AI_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+        if (!block_write_sector(AI_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
             kfree(buf);
             kputs("[error] VirtIO write failed during ai save\n");
             return;
@@ -1910,7 +1955,29 @@ static void cmd_ai_load(void) {
     uint8_t *buf;
     size_t i;
 
-    if (!virtio_blk_ready()) {
+    if (system_disk_active()) {
+        uint32_t got = 0;
+        buf = (uint8_t *)kcalloc(nsec, 512U);
+        if (!buf) {
+            kputs("[error] OOM allocating persistence buffer\n");
+            return;
+        }
+        if (!ncfs2_read_file(AI_BRAIN_PATH, buf, (uint32_t)(nsec * 512U), &got) || got == 0U) {
+            kfree(buf);
+            kputs("[error] no saved AI brain at " AI_BRAIN_PATH "\n");
+            return;
+        }
+        if (!ai_deserialize(buf, got)) {
+            kfree(buf);
+            kputs("[error] invalid or corrupt AI weight blob (magic/CRC32 mismatch)\n");
+            return;
+        }
+        kfree(buf);
+        kputs("[ai-core] loaded & verified AI weights from " AI_BRAIN_PATH " (CRC32 OK)\n");
+        return;
+    }
+
+    if (!block_ready()) {
         kputs("[error] no VirtIO-Blk disk attached for ai load\n");
         return;
     }
@@ -1920,7 +1987,7 @@ static void cmd_ai_load(void) {
         return;
     }
     for (i = 0; i < nsec; i++) {
-        if (!virtio_blk_read_sector(AI_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
+        if (!block_read_sector(AI_DISK_START_SEC + (uint64_t)i, buf + i * 512U)) {
             kfree(buf);
             kputs("[error] VirtIO read failed during ai load\n");
             return;
@@ -1933,6 +2000,64 @@ static void cmd_ai_load(void) {
     }
     kfree(buf);
     kputs("[ai-core] loaded & verified AI weights from VirtIO disk (CRC32 OK)\n");
+}
+
+static void cmd_ai_rollback(void) {
+    size_t need = ai_serialize_size();
+    size_t nsec = (need + 511U) / 512U;
+    uint8_t *buf;
+    uint32_t got = 0;
+
+    if (!system_disk_active()) {
+        kputs("[error] ai rollback requires mounted NCFS2 system disk\n");
+        return;
+    }
+    buf = (uint8_t *)kcalloc(nsec, 512U);
+    if (!buf) {
+        kputs("[error] OOM allocating rollback buffer\n");
+        return;
+    }
+    if (!ncfs2_read_file(AI_BRAIN_PREV, buf, (uint32_t)(nsec * 512U), &got) || got == 0U) {
+        kfree(buf);
+        kputs("[error] no rollback snapshot at " AI_BRAIN_PREV "\n");
+        return;
+    }
+    if (!ai_deserialize(buf, got)) {
+        kfree(buf);
+        kputs("[error] corrupt rollback snapshot (magic/CRC32 mismatch)\n");
+        return;
+    }
+    if (!system_disk_readonly()) {
+        (void)ncfs2_write_file(AI_BRAIN_PATH, buf, got);
+    }
+    kfree(buf);
+    kputs("[ai-core] rolled back AI weights from " AI_BRAIN_PREV " (CRC32 OK)\n");
+}
+
+static void cmd_ai_status(void) {
+    uint32_t inf = 0, upd = 0;
+    ramfs_stat_t st;
+    ai_get_stats(&inf, &upd);
+    kputs("[ai-core] inferences=");
+    kprint_u64(inf);
+    kputs(" updates=");
+    kprint_u64(upd);
+    kputs(" mem_facts=");
+    kprint_u64(ai_mem_count());
+    kputs(" auto_route=");
+    kputs(g_ai_auto_route ? "on" : "off");
+    if (system_disk_active()) {
+        kputs(" storage=NCFS2(");
+        kputs(system_disk_readonly() ? "ro" : "rw");
+        kputs(") saved=");
+        kputs(ncfs2_stat(AI_BRAIN_PATH, &st) ? "yes" : "no");
+        kputs(" prev=");
+        kputs(ncfs2_stat(AI_BRAIN_PREV, &st) ? "yes" : "no");
+    } else {
+        kputs(" storage=");
+        kputs(block_ready() ? "VirtIO-Blk" : "none");
+    }
+    kputs("\n");
 }
 
 static void cmd_ai_attn(const char *sentence) {
@@ -2349,6 +2474,10 @@ static void execute_single_cmd(const char *line) {
             cmd_ai_save();
         } else if (kstrcmp(sub, "load") == 0) {
             cmd_ai_load();
+        } else if (kstrcmp(sub, "rollback") == 0) {
+            cmd_ai_rollback();
+        } else if (kstrcmp(sub, "status") == 0) {
+            cmd_ai_status();
         } else if (kstrcmp(sub, "attn") == 0) {
             cmd_ai_attn(rest);
         } else if (kstrcmp(sub, "xform") == 0) {
@@ -2403,23 +2532,29 @@ static void execute_single_cmd(const char *line) {
                 kputs("[error] ai llm request build failed\n");
                 return;
             }
-            kputs("[ai-llm] endpoint=");
-            kprint_u64(lcfg.host_ip[0]); kputc('.');
-            kprint_u64(lcfg.host_ip[1]); kputc('.');
-            kprint_u64(lcfg.host_ip[2]); kputc('.');
-            kprint_u64(lcfg.host_ip[3]); kputc(':');
-            kprint_u64(lcfg.port);
-            kputs(lcfg.path);
-            kputs(" model=");
-            kputs(lcfg.model);
-            kputs(" req_bytes=");
-            kprint_u64((uint64_t)rlen);
-            kputs(" net=");
-            kputs(virtio_net_ready() ? "READY" : "OFFLINE");
+            static char reply[32768], answer[16384];
+            const char *error = net_gateway_request(lcfg.port, lreq, rlen, reply, sizeof(reply));
+            if (error) {
+                kputs("[ai-llm] ");
+                kputs(error);
+            } else if (kstrncmp(reply, "HTTP/1.0 200 ", 13U) &&
+                       kstrncmp(reply, "HTTP/1.1 200 ", 13U)) {
+                kputs("[ai-llm] HTTP error");
+            } else if (!llm_extract_response(reply, answer, sizeof(answer))) {
+                kputs("[ai-llm] invalid response");
+            } else {
+                kputs("[ai-llm] ");
+                for (size_t i = 0; answer[i]; ++i) {
+                    unsigned char ch = (unsigned char)answer[i];
+                    if (ch == 10U || ch == 9U || (ch >= 32U && ch != 127U)) kputc((char)ch);
+                }
+            }
             kputs("\n");
         } else {
-            kputs("[error] usage: ai <ask|train|save|load|attn|xform|remember|recall|reflex|agent|llm> ...\n");
+            kputs("[error] usage: ai <status|ask|train|save|load|rollback|attn|xform|remember|recall|reflex|agent|llm> ...\n");
         }
+    } else if (kstrcmp(cmd, "fsck") == 0) {
+        kputs(system_disk_check() ? "[fsck] GPT + NCFS2 OK\n" : "[fsck] failed or no system volume\n");
     } else if (kstrcmp(cmd, "selftest") == 0) {
         bool ok = kernel_run_selftest();
         kputs(ok ? "[selftest] ALL PASSED\n" : "[selftest] FAILED\n");
@@ -3025,7 +3160,7 @@ void shell_run(void) {
 
     env_init_defaults();
     kmemset(g_jobs, 0, sizeof(g_jobs));
-    if (ncfs_is_mounted()) {
+    if (ncfs_is_mounted() && !system_disk_readonly()) {
         char rc_buf[RAMFS_MAX_CONTENT];
         size_t rc_len = 0U;
         if (vfs_read("/mnt/ncfs/rc.sh", rc_buf, sizeof(rc_buf), &rc_len) && rc_len > 0U) {
